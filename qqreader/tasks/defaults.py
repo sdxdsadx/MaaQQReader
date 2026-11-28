@@ -9,7 +9,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Optional
 
 from ..captcha.guard import CaptchaGuard, ManualCaptchaGuard
-from ..config import AppConfig, ConfigError
+from ..captcha.factory import build_default_captcha_guard
+from ..config import AppConfig
 from ..page.feature_keys import DEFAULT_FEATURE_KEYS, FeatureKeys
 from ..page.profiles import build_default_state_definitions
 from ..page.recognizer import PageStateRecognizer
@@ -20,6 +21,7 @@ from ..runtime.observer import PageObserver
 from .ad import (
     AD_TASK_NAME,
     DEFAULT_AD_TIMEOUT_SECONDS,
+    build_ad_contract,
     build_ad_definition,
 )
 from .game import (
@@ -48,12 +50,13 @@ def build_default_registry(
     """装配默认任务集合（广告 + 游戏）。
 
     传入 :class:`AppConfig` 时，用配置里的 ``enabled`` / ``timeout_seconds``
-    覆盖默认值；未配置的任务沿用调用参数。自动验证码求解器尚未实现，因此
-    ``captcha.solver != manual`` 且未注入 ``captcha_guard`` 时**直接报错**，
-    而不是悄悄退回等待人工。
+    覆盖默认值；未配置的任务沿用调用参数。非 manual 配置接入现有滑块
+    求解与复核守卫；显式注入的守卫优先。
     """
     ad_enabled, ad_timeout = True, ad_timeout_seconds
     game_enabled, game_timeout = True, game_timeout_seconds
+    recognizer = PageStateRecognizer(build_default_state_definitions(keys))
+    recovery = EscalationPolicy()
     if config is not None:
         ad_task = config.tasks.get(AD_TASK_NAME)
         if ad_task is not None:
@@ -66,17 +69,18 @@ def build_default_registry(
             if game_task.timeout_seconds is not None:
                 game_timeout = game_task.timeout_seconds
         if config.captcha.solver != "manual" and captcha_guard is None:
-            raise ConfigError(
-                f"captcha.solver={config.captcha.solver!r} 需要注入 captcha_guard；"
-                "自动求解器尚未实现，当前只支持 manual（等待人工）"
+            captcha_guard = build_default_captcha_guard(
+                observer=observer,
+                device=device,
+                recognizer=recognizer,
+                captcha_condition=build_ad_contract(keys, timeout_seconds=ad_timeout).captcha_condition,
+                max_attempts=config.captcha.max_attempts,
             )
         if config.captcha.solver == "manual" and captcha_guard is None:
             # 把配置语义落实到任务定义；否则 ad/game 的独立构造器会采用
             # 默认滑块求解器，导致 manual 配置仍自动点击验证码。
             captcha_guard = ManualCaptchaGuard()
 
-    recognizer = PageStateRecognizer(build_default_state_definitions(keys))
-    recovery = EscalationPolicy()
     registry = TaskRegistry()
     if ad_enabled:
         registry.register(

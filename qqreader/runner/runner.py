@@ -173,12 +173,29 @@ class TaskRunner:
                 RunState.CANCELLED,
             )
         except Exception as exc:  # noqa: BLE001 - 未预期异常必须留下诊断并失败
+            try:
+                import traceback as _tb
+
+                _detail = _tb.format_exc()
+            except Exception:  # pragma: no cover
+                _detail = ""
             self._record(
                 diagnostics,
                 context,
                 "run.error",
                 f"未预期异常: {type(exc).__name__}: {exc}",
+                tb=_detail,
             )
+            try:
+                import sys as _sys
+
+                print(
+                    f"[TRACEBACK] {type(exc).__name__}: {exc}\n{_detail}",
+                    file=_sys.stderr,
+                    flush=True,
+                )
+            except Exception:  # pragma: no cover
+                pass
             return self._finish(
                 context,
                 TaskOutcome.FAILED,

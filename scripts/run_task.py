@@ -68,6 +68,7 @@ from qqreader.runner.gui_observability import (
 )
 
 _LOG = logging.getLogger("qqreader.task")
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 SYSTEM_TASKS = ("LaunchQQReader", "SmokeTest")
 #: QQR-53：串行调度在两项任务之间调用，确认现场可交接后才启动下一项。
@@ -143,6 +144,9 @@ def _parse_final_result_line(line: str) -> Optional[Dict[str, Any]]:
 
 
 def _find_legacy_runner(repo_root: Path) -> Optional[Path]:
+    portable = repo_root / "scripts" / "run_maa_ad.py"
+    if portable.is_file():
+        return portable
     for candidate in sorted(repo_root.glob("_backup_old_project_*/tools/run_maa_ad.py")):
         if candidate.is_file():
             return candidate
@@ -166,6 +170,19 @@ def _apply_level_ad_runtime_overrides(data: Dict[str, Any]) -> None:
     ``dev/resource`` 是本机生成目录，不能作为修复来源提交。因此在每次旧流程
     启动前临时覆盖，任务结束后仍由 ``_run_legacy_task`` 恢复原文件。
     """
+    # 10-28 真机：OCR 底部「我的」框 y=1255，随机中心 y=1271 落到
+    # Android 导航边缘，点击返回 true 但仍在书架。点同一 tab 的图标区域，
+    # 并在页面未变化时重新识别后重试。
+    my_tab = data.get("LevelClickMyTab")
+    if isinstance(my_tab, dict):
+        my_tab.update({
+            "target": [630, 1218],
+            "next": ["LevelPageReady", "LevelMyPageReady", "LevelClickMyTabAgain"],
+        })
+        data["LevelClickMyTabAgain"] = {
+            **my_tab, "max_hit": 3,
+            "focus": "点击我的后仍未进入个人页，重新定位并重试",
+        }
     for name in ("LevelClickCoinAd", "LevelClickPointsAd"):
         node = data.get(name)
         if isinstance(node, dict) and isinstance(node.get("next"), list):
@@ -328,7 +345,7 @@ def _apply_level_home_recovery_overrides(data: Dict[str, Any]) -> None:
     tab = data.get("LevelClickMyTab")
     if not isinstance(tab, dict):
         return
-    retry_next = [*LEVEL_CAPTCHA_NODES, "LevelUpgradeVisible", "LevelMyPageReady",
+    retry_next = [*LEVEL_CAPTCHA_NODES, "LevelUpgradeVisible", "LevelPageReady", "LevelMyPageReady",
                   "LevelClickMyTabAgain"]
     data["LevelUpgradeVisible"] = {
         "recognition": "OCR", "expected": "安装新版本|已下载新版本|是否安装",
@@ -344,7 +361,7 @@ def _apply_level_home_recovery_overrides(data: Dict[str, Any]) -> None:
         "next": [*LEVEL_CAPTCHA_NODES, "LevelMyPageReady", "LevelClickMyTab"],
     }
     again = {k: v for k, v in tab.items() if k != "next"}
-    again.update({"max_hit": 2, "next": list(retry_next),
+    again.update({"max_hit": 3, "next": list(retry_next),
                   "focus": "我的入口未转场，重拍后重新点击"})
     data["LevelClickMyTabAgain"] = again
     tab["next"] = list(retry_next)
@@ -999,6 +1016,7 @@ def _run_legacy_task_in_resource(
             text=True,
             encoding="utf-8",
             errors="replace",
+            creationflags=_NO_WINDOW,
         )
         if process.stdout is not None:
             for line in process.stdout:
@@ -1031,6 +1049,7 @@ def _run_legacy_task_in_resource(
                         ["taskkill", "/PID", str(process.pid), "/T", "/F"],
                         capture_output=True,
                         timeout=15,
+                        creationflags=_NO_WINDOW,
                     )
                 except (OSError, subprocess.SubprocessError) as kill_exc:
                     print(f"[legacy] taskkill 兜底失败: {kill_exc}", flush=True)
@@ -1230,7 +1249,7 @@ def _run_reading_task(
     if book_title:
         command.extend(("--book", book_title))
     print(f"[reading] 正文保护页按 Activity 看护 {duration} 分钟", flush=True)
-    return subprocess.run(command, cwd=str(_ROOT), check=False).returncode
+    return subprocess.run(command, cwd=str(_ROOT), check=False, creationflags=_NO_WINDOW).returncode
 
 
 _HANDOFF_EXIT_CODES = {
@@ -1299,9 +1318,99 @@ def _run_handoff_check(args: argparse.Namespace, policy: BackoffPolicy, config: 
 def _main(args: argparse.Namespace, policy: BackoffPolicy, config: Any) -> int:
     if args.task == HANDOFF_TASK:
         return _run_handoff_check(args, policy, config)
+    reading_minutes = args.minutes if args.minutes is not None else args.duration_minutes
+    if args.task == "DailyReadingFlow" and float(reading_minutes if reading_minutes is not None else 35) >= 35:
+        from qqreader.daily_plan import completed_today
+        done = completed_today((config.machine.record_dir, _ROOT / "runtime" / "records"))
+        if args.task in done:
+            print(f"[outcome] SUCCESS\n[reason] 今日阅读已有完整成功证据: {done[args.task]}", flush=True)
+            return EXIT_SUCCESS
+    if args.task == "DailyAdFlow":
+        from qqreader.daily_plan import completed_today
+        done = completed_today((config.machine.record_dir, _ROOT / "runtime" / "records"))
+        if args.task in done:
+            print(f"[outcome] SUCCESS\n[reason] 今日广告已有完成证据: {done[args.task]}", flush=True)
+            return EXIT_SUCCESS
+        # Use the same real-device verified ad/captcha path from GUI and cron.
+        command = [sys.executable, "-u", str(_ROOT / "scripts" / "mvp_daily.py"),
+                   "--config", str(args.config), "--skip-reading", "--skip-claim",
+                   "--skip-audiobook", "--skip-game", "--ads-full"]
+        proc = subprocess.Popen(command, cwd=str(_ROOT), creationflags=_NO_WINDOW)
+        try:
+            return proc.wait(timeout=float(args.timeout_minutes) * 60)
+        except subprocess.TimeoutExpired:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                               capture_output=True, check=False,
+                               creationflags=_NO_WINDOW)
+            else:
+                proc.kill()
+            print("[outcome] TIMEOUT\n[reason] 广告任务达到独立超时, 已停止本任务进程", flush=True)
+            return EXIT_TIMEOUT
     if args.task == "ClaimAudiobookReward":
         from scripts.daily_all import claim_audiobook_reward
         return 0 if claim_audiobook_reward(args.config) else 2
+    if args.task == "DailyExternalAppFlow":
+        from qqreader.tasks.external_app import run_external_apps
+        client = build_maa_client(config)
+        try:
+            ready, detail = run_device_preflight(client, config, policy)
+            print("[preflight] " + detail, flush=True)
+            if not ready:
+                return EXIT_DEVICE_ERROR
+            succeeded, reason, results = run_external_apps(
+                client, config.machine, timeout_seconds=args.timeout_minutes * 60)
+            record = Path(config.machine.record_dir) / ("DailyExternalAppFlow_" + time.strftime("%Y%m%d_%H%M%S") + ".json")
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(json.dumps({"task": args.task, "outcome": "SUCCESS" if succeeded else "FAILED",
+                                          "reason": reason, "apps": results}, ensure_ascii=False, indent=2), encoding="utf-8")
+            print("[outcome] " + ("SUCCESS" if succeeded else "FAILED"), flush=True)
+            print("[reason] " + reason, flush=True)
+            print("[record] " + str(record), flush=True)
+            return 0 if succeeded else 2
+        finally:
+            client.close()
+    if args.task == "DailyLevelAdFlow":
+        from qqreader.tasks.level_ad import run_level_ads
+
+        client = build_maa_client(config)
+        try:
+            failure = {}
+            ready, detail = run_device_preflight(client, config, policy)
+            print("[preflight] " + detail, flush=True)
+            if not ready:
+                code, outcome, reason = EXIT_DEVICE_ERROR, "DEVICE_ERROR", detail
+                failure["code"] = "DEVICE_PREFLIGHT_FAILED"
+            else:
+                _keys, observer, device, recognizer = _build_runtime(client, verbose=not args.quiet)
+                try:
+                    succeeded, reason = run_level_ads(
+                        client, observer, device, recognizer,
+                        package=config.machine.package_name,
+                        screenshot_dir=Path(config.machine.screenshot_dir),
+                        timeout_seconds=args.timeout_minutes * 60,
+                        captcha_guard=_captcha_guard_from_config(config),
+                        record_dir=config.machine.record_dir,
+                        failure=failure,
+                    )
+                    code, outcome = (0, "SUCCESS") if succeeded else (2, "FAILED")
+                except RewardCaptchaBlocked as exc:
+                    code, outcome, reason = EXIT_BLOCKED_BY_CAPTCHA, "BLOCKED_BY_CAPTCHA", str(exc)
+                    failure["code"] = "BLOCKED_BY_CAPTCHA"
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            record = Path(config.machine.record_dir) / f"DailyLevelAdFlow_{stamp}.json"
+            record.parent.mkdir(parents=True, exist_ok=True)
+            payload = {"task": args.task, "outcome": outcome, "reason": reason}
+            if failure:
+                payload["failure"] = failure
+            record.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            print("[outcome] " + outcome, flush=True)
+            print("[reason] " + (f"{failure['code']}: " if failure else "") + reason, flush=True)
+            print("[record] " + str(record), flush=True)
+            _LOG.info("level ad: %s", reason)
+            return code
+        finally:
+            client.close()
     if args.task in LEGACY_NOT_IMPLEMENTED:
         minutes = args.minutes if args.minutes is not None else args.duration_minutes
         selection = BookSelection.from_args(args)
@@ -1333,7 +1442,17 @@ def _main(args: argparse.Namespace, policy: BackoffPolicy, config: Any) -> int:
                 )
                 print("[result] " + result.reason, flush=True)
                 _LOG.info("reading reward: %s", result.reason)
+                if result.succeeded and float(minutes if minutes is not None else 35) >= 35:
+                    from qqreader.daily_plan import write_success
+                    write_success(config.machine.record_dir, args.task, {
+                        "minutes": float(minutes if minutes is not None else 35),
+                        "reward_completed": True,
+                        "reason": result.reason,
+                        "screenshot": str(result.after_screenshot or result.before_screenshot or ""),
+                    })
                 return 0 if result.succeeded else 2
+            except RewardCaptchaBlocked:
+                raise
             except Exception as exc:
                 print(f"[post-task] 阅读奖励领取异常: {exc}", flush=True)
                 _LOG.error("reading reward exception: %s", exc)
@@ -1535,6 +1654,10 @@ def _main_guarded(args: argparse.Namespace) -> int:
             lambda: load_config(args.config), policy, log=_retry_log
         )
         return _main(args, policy, config)
+    except RewardCaptchaBlocked as exc:
+        print("[outcome] BLOCKED_BY_CAPTCHA", flush=True)
+        print(f"[reason] {exc}", flush=True)
+        return EXIT_BLOCKED_BY_CAPTCHA
     except RetryExhaustedError as exc:
         print("[outcome] DEVICE_ERROR", flush=True)
         print(

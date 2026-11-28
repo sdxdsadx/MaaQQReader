@@ -395,6 +395,25 @@ class GameTaskAdapter(PlannedTaskAdapter):
         if popup_step is not None:
             return popup_step
 
+        if state is PageState.HOME and self._navigation_client is not None:
+            # 共用奖励页导航，根据实时 OCR 点击书架入口并验证页面变化。
+            from ..reward.nav import goto_reward_page
+
+            if goto_reward_page(
+                self._navigation_client,
+                sleep=lambda seconds: context.clock.sleep(seconds, context.token),
+            ):
+                return StepResult(
+                    "已从书架进入奖励页",
+                    actions=(ActionKind.TAP_POINT.value,),
+                    progress=True,
+                )
+            return StepResult(
+                "未能确认进入奖励页，等待重新观察",
+                actions=(ActionKind.REOBSERVE.value,),
+                progress=False,
+            )
+
         # issue #12：真机日志中列表页被误判成 GAME_RUNNING（空转 40 分钟），
         # 但其 OCR 指纹是列表页。无论识别器给出什么状态，只要「在线玩」+
         # 「阅游戏」同屏且尚未退出游戏，一律走列表页救援。

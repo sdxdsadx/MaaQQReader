@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import re
+import re
 import time
 from pathlib import Path
 
@@ -20,11 +21,13 @@ MARKERS = {
 
 def _normalized_ocr(text: str) -> str:
     """Normalize a small set of observed, unambiguous reward-page OCR errors."""
-    return text.replace(" ", "").replace("赠市", "赠币")
+    return (text.replace(" ", "").replace("赠市", "赠币")
+            .replace("赠巾", "赠币").replace("增币", "赠币").replace("赞币", "赠币"))
 
 
 def _has_daily_reading_card(boxes) -> bool:
-    return any("每日阅读领赠币" in _normalized_ocr(text) for text, _ in boxes)
+    return any(re.search(r"每日?阅读领[赠增赞][币市巾]|阅读领[赠增赞][币市巾]|每日阅读.{0,3}赠[币市巾]",
+                    _normalized_ocr(text)) for text, _ in boxes)
 
 
 def _dismiss_checkin_popup(client, boxes) -> bool:

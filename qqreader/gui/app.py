@@ -94,8 +94,10 @@ class QQReaderGui:
         *,
         repo_root: Optional[Path] = None,
         config_path: Optional[Path] = None,
+        automation_logging: bool = False,
     ) -> None:
         self.root = root
+        self._automation_logging = automation_logging
         self.repo_root = Path(repo_root or _REPO_ROOT)
         self._config: Optional[AppConfig] = None
         self._process: Optional[subprocess.Popen] = None
@@ -564,6 +566,8 @@ class QQReaderGui:
 
     def _bind_shortcuts(self) -> None:
         self.root.bind("<F5>", lambda _event: self._run_serial())
+        self.root.bind("<F6>", lambda _event: self._apply_preset(False))
+        self.root.bind("<F8>", lambda _event: self._apply_preset(True))
         self.root.bind("<Control-s>", lambda _event: self._save_settings())
         self.root.bind("<Control-l>", lambda _event: self._clear_log())
 
@@ -992,7 +996,8 @@ class QQReaderGui:
             self._config = None
             self._set_config_state(f"加载失败：{path.name}", ok=False)
             self._log(f"[配置错误] {exc}")
-            messagebox.showerror("配置错误", str(exc))
+            if not getattr(self, "_automation_logging", False):
+                messagebox.showerror("配置错误", str(exc))
             return
         self._configured_adb_address = config.machine.adb_address
         self._config = self._with_device_override(config)
@@ -1219,7 +1224,7 @@ class QQReaderGui:
         self._build_task_cards()
         self._save_settings(silent=True)
         self._log(
-            "[预设] 已选择今日流程：阅读→听书→游戏→奖励页广告→等级广告"
+            "[预设] 已选择今日流程：阅读→听书→游戏→奖励页广告→等级广告→外部应用"
             if formal
             else "[预设] 已选择1分钟试跑：阅读→听书→游戏，各运行1次"
         )
@@ -1274,6 +1279,11 @@ class QQReaderGui:
         """日常主入口：恢复正式预设，准备环境后直接开始整轮任务。"""
         if self._busy:
             return
+        if self._config is None:
+            self._log("[一键执行失败] CONFIG_NOT_LOADED：请检查本机配置")
+            self._automation_exit_code = 2
+            return
+        self._daily_cleanup_pending = True
         self._apply_preset(True)
         self._log("[一键执行] 已恢复正式参数，开始准备模拟器和 QQ 阅读")
         self._launch_environment(run_daily=True)
@@ -1284,12 +1294,19 @@ class QQReaderGui:
         if config is None or self._busy:
             return
         if not config.machine.emulator_path:
-            messagebox.showwarning("模拟器", "配置里没有 machine.emulator_path")
+            self._automation_exit_code = 2
+            self._log("[模拟器错误] 配置里没有 machine.emulator_path")
+            if not getattr(self, "_automation_logging", False):
+                messagebox.showwarning("模拟器", "配置里没有 machine.emulator_path")
             return
         try:
-            command = build_emulator_launch_command(Path(config.machine.emulator_path))
+            command = build_emulator_launch_command(
+                Path(config.machine.emulator_path),
+                vm_index=config.machine.emulator_vm_index,
+            )
         except ValueError as exc:
             self._log(f"[模拟器错误] {exc}")
+            self._automation_exit_code = 2
             return
         self._log("[一键启动] 启动模拟器，设备就绪后自动启动 QQ 阅读")
         self._start_process(
@@ -1327,6 +1344,8 @@ class QQReaderGui:
             )
             self._log_queue.put(f"[ADB] {detail}")
             if not ready:
+                if run_daily:
+                    self._automation_exit_code = 12
                 self._log_queue.put("[ADB] 设备未就绪，启动任务时仍会再次重试。")
                 self.root.after(0, lambda: self._set_status("设备未就绪"))
             elif launch_reader:
@@ -1357,6 +1376,7 @@ class QQReaderGui:
             )
         except ValueError as exc:
             self._log(f"[一键执行] 启动参数错误: {exc}")
+            self._automation_exit_code = 2
             self._set_status("启动参数错误")
             return
         self._start_process(
@@ -1369,6 +1389,7 @@ class QQReaderGui:
         if code != 0:
             self._log(f"[一键执行] QQ 阅读启动清理失败 exit={code}，未开始每日任务")
             self._set_status("QQ 阅读启动失败")
+            self._automation_exit_code = code
             return
         self._log("[一键执行] 环境准备完成，开始今日任务")
         self.root.after(300, self._run_serial)
@@ -1392,11 +1413,29 @@ class QQReaderGui:
     def _run_serial(self) -> None:
         if not self._prepare_serial():
             return
+        self._daily_cleanup_pending = True
         self._serial_plan = build_serial_plan(
             self._settings,
             self._catalog,
             order=[spec.key for spec in self._ordered_catalog],
         )
+        from ..daily_plan import completed_today, filter_completed_plans
+        done = completed_today((self._config.machine.record_dir, self.repo_root / "runtime" / "records"))
+        self._serial_plan, skipped = filter_completed_plans(self._serial_plan, done)
+        for key in skipped:
+            self._log(f"[动态计划] {key} 今日已有成功证据, 跳过 ({done[key]})")
+        if not self._serial_plan:
+            cleanup_ok = self._cleanup_daily_emulator()
+            if skipped and cleanup_ok:
+                self._log("[动态计划] 已选任务今日均有成功证据")
+                self._set_status("今日已完成，无需重复运行")
+                self._automation_exit_code = 0
+            else:
+                reason = "模拟器关停未确认" if not cleanup_ok else "未选中每日任务"
+                self._log(f"[串行失败] {reason}")
+                self._set_status(reason)
+                self._automation_exit_code = 1
+            return
         self._start_serial_plan()
 
     def _run_task(self, key: str) -> None:
@@ -1431,7 +1470,10 @@ class QQReaderGui:
             return
         script = self.repo_root / "scripts" / "run_task.py"
         if not script.is_file():
-            messagebox.showerror("脚本缺失", f"找不到 {script}")
+            self._log(f"[脚本缺失] 找不到 {script}")
+            self._automation_exit_code = 2
+            if not getattr(self, "_automation_logging", False):
+                messagebox.showerror("脚本缺失", f"找不到 {script}")
             return
         config = self._require_config()
         if config is None:
@@ -1508,7 +1550,8 @@ class QQReaderGui:
             return
         plan = self._serial_plan[self._serial_index]
         if self._serial_run is not None:
-            self._serial_run.complete_current(code)
+            reason = getattr(self, "_process_reason", "") if code else ""
+            self._serial_run.complete_current(code, reason=reason)
             self._save_serial_run()
         if code == 0:
             self._log(
@@ -1619,8 +1662,32 @@ class QQReaderGui:
         except ValueError:
             return 0
 
+    def _cleanup_daily_emulator(self) -> bool:
+        run = getattr(self, "_serial_run", None)
+        if run is not None and run.state is FlowRunState.BLOCKED_BY_CAPTCHA:
+            self._daily_cleanup_pending = False
+            self._log("[验证码] 保留模拟器与验证码现场，需人工处理；不执行退出清理。")
+            return True
+        if getattr(self, "_daily_cleanup_pending", False) and self._config is not None:
+            from ..emulator_cleanup import shutdown_emulator
+            self._daily_cleanup_pending = False
+            return shutdown_emulator(self._config.machine, self._log)
+        return True
+
     def _finish_serial(self) -> None:
+        cleanup_ok = self._cleanup_daily_emulator()
         run = self._serial_run
+        if run is not None and self._config is not None:
+            from ..daily_plan import reconcile_run
+            reconcile_run(run, (self._config.machine.record_dir, self.repo_root / "runtime" / "records"))
+            if cleanup_ok is False:
+                run.assessment["cleanup_error"] = "MUMU_SHUTDOWN_UNCONFIRMED"
+                if run.state is FlowRunState.SUCCEEDED:
+                    run.state = FlowRunState.COMPLETED_WITH_ERRORS
+            self._save_serial_run()
+            for warning in run.assessment.get("warnings", []):
+                self._log(f"[warning] {warning}")
+        self._automation_exit_code = automation_exit_code(run)
         self._run_started_at = None
         self._set_current("本轮运行结束")
         if run is None:
@@ -1675,6 +1742,7 @@ class QQReaderGui:
         if self._busy:
             self._log("[提示] 已有任务在运行，请先停止")
             return
+        self._process_reason = ""
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
             process = subprocess.Popen(
@@ -1690,6 +1758,7 @@ class QQReaderGui:
                 env=child_env(os.environ, self._adb_override),
             )
         except OSError as exc:
+            self._process_reason = f"子进程启动失败：{exc}"
             self._log(f"[启动失败] {exc}")
             if on_finish is not None:
                 on_finish(1)
@@ -1706,8 +1775,13 @@ class QQReaderGui:
 
     def _read_process_output(self, process: subprocess.Popen) -> None:
         if process.stdout is not None:
-            for line in process.stdout:
-                self._log_queue.put(line.rstrip("\n"))
+            output_dir = self.repo_root / "runtime" / "logs"
+            output_dir.mkdir(parents=True, exist_ok=True)
+            output_path = output_dir / f"gui_output_{process.pid}.log"
+            with output_path.open("w", encoding="utf-8", buffering=1) as output:
+                for line in process.stdout:
+                    output.write(line)
+                    self._log_queue.put(line.rstrip("\n"))
         code = process.wait()
         self._log_queue.put(f"[进程结束] exit={code}")
         self._log_queue.put(f"__PROCESS_FINISHED__:{code}")
@@ -1721,6 +1795,8 @@ class QQReaderGui:
             if line.startswith("__PROCESS_FINISHED__:"):
                 self._on_process_finished(int(line.split(":", 1)[1]))
             else:
+                if line.startswith("[reason] "):
+                    self._process_reason = line.removeprefix("[reason] ")
                 self._log(line)
         self.root.after(100, self._drain_log_queue)
 
@@ -1730,6 +1806,10 @@ class QQReaderGui:
         self._set_running_ui(False)
         callback = self._finish_callback
         self._finish_callback = None
+        if getattr(self, "_closing_after_task", False):
+            self._stop_serial_run()
+            self.root.destroy()
+            return
         if callback is not None:
             callback(code)
 
@@ -1748,18 +1828,21 @@ class QQReaderGui:
         self._log("[停止] 正在结束当前任务…")
         try:
             if os.name == "nt":
-                subprocess.run(
+                result = subprocess.run(
                     ["taskkill", "/PID", str(self._process.pid), "/T", "/F"],
                     capture_output=True,
                     check=False,
+                    timeout=10,
                 )
+                if result.returncode and self._process.poll() is None:
+                    self._log(f"[停止失败] 无法结束任务进程树 exit={result.returncode}")
             else:
                 self._process.terminate()
                 try:
                     self._process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     self._process.kill()
-        except OSError as exc:
+        except (OSError, subprocess.SubprocessError) as exc:
             self._log(f"[停止失败] {exc}")
         self._set_status("正在停止…")
 
@@ -1770,7 +1853,13 @@ class QQReaderGui:
                 "退出", "当前仍有任务在运行，退出将终止该任务。确定退出吗？"
             ):
                 return
+            self._closing_after_task = True
             self._stop_process()
+            return
+        if self._serial_run is not None and self._serial_run.state is FlowRunState.RUNNING:
+            self._stop_serial_run()
+        else:
+            self._cleanup_daily_emulator()
         self.root.destroy()
 
     # ------------------------------------------------------------- 日志等
@@ -1798,6 +1887,14 @@ class QQReaderGui:
         self._log_text.configure(state=tk.DISABLED)
 
     def _log(self, message: str) -> None:
+        if getattr(self, '_automation_logging', False):
+            print(message, flush=True)
+        try:
+            if not self._log_text.winfo_exists():
+                return
+        except tk.TclError:
+            # A final cleanup can still log after the root has closed.
+            return
         timestamp = datetime.now().strftime("%H:%M:%S")
         self._log_text.configure(state=tk.NORMAL)
         self._log_text.insert(
@@ -1967,17 +2064,64 @@ def _format_duration(seconds: float) -> str:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="QQReader 每日任务 GUI")
     parser.add_argument("--config", default=None, help="本机配置文件")
+    parser.add_argument("--run-daily", action="store_true", help="显示 GUI 后执行一键今日任务")
+    parser.add_argument("--exit-after-run", action="store_true", help="任务真实结束后退出并返回结果码")
     return parser
+
+
+def automation_exit_code(run) -> int:
+    if run is None:
+        return 1
+    if run.state is FlowRunState.SUCCEEDED:
+        return 0
+    if run.state is FlowRunState.BLOCKED_BY_CAPTCHA:
+        return 21
+    if run.state is FlowRunState.CANCELLED:
+        return 130
+    return 1
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = _build_parser().parse_args(argv)
     root = tk.Tk()
-    QQReaderGui(
+    gui = QQReaderGui(
         root,
         config_path=Path(args.config) if args.config else None,
+        automation_logging=args.run_daily,
     )
-    root.mainloop()
+    gui._automation_exit_code = None
+    if args.run_daily:
+        root.after(500, gui._run_daily_with_environment)
+    if args.exit_after_run:
+        if not args.run_daily:
+            root.destroy()
+            return 2
+        def check_finished():
+            if gui._automation_exit_code is not None:
+                if not gui._cleanup_daily_emulator() and gui._automation_exit_code == 0:
+                    gui._automation_exit_code = 1
+                root.destroy()
+            else:
+                root.after(500, check_finished)
+        root.after(1000, check_finished)
+    try:
+        root.mainloop()
+    finally:
+        try:
+            process = gui._process
+            if process is not None and process.poll() is None:
+                gui._stop_process()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    gui._log("[清理失败] QQReader 任务进程未退出")
+                    if gui._automation_exit_code in (None, 0):
+                        gui._automation_exit_code = 1
+        finally:
+            if not gui._cleanup_daily_emulator() and gui._automation_exit_code in (None, 0):
+                gui._automation_exit_code = 1
+    if args.exit_after_run:
+        return gui._automation_exit_code if gui._automation_exit_code is not None else 130
     return 0
 
 

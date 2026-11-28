@@ -107,14 +107,36 @@ REWARD_PAGE_MARKERS = ("今日已获赠币", "每日阅读领赠币", "看小视
 # 书城首页/排行榜的频道与榜单文案；命中 2 个以上即判定为书城，不是书架。
 BOOKSTORE_MARKERS = ("男生", "女生", "排行榜", "本周强推", "今日必读", "高分必读")
 # 回书架时确认不了页面的受控重试次数（每次都重新截图确认）。
-SHELF_CONFIRM_ATTEMPTS = 6
+SHELF_CONFIRM_ATTEMPTS = 3
 SHELF_RECHECK_SECONDS = 3.0
 CAPTCHA_MARKERS = ("安全验证", "请在下图依次点击", "拖动下方滑块", "拖动滑块", "滑动验证", "完成拼图")
 # 底部导航栏的最小 y（720×1280；书架 tab OCR box=(70,1250,38,26)）。
 BOTTOM_NAV_MIN_Y = 1150
 
-# 进正文后盲点「自动阅读」三连（老版本 _run_direct_reading 原值，best-effort）
-AUTO_READ_TAPS = ((360, 640), (450, 1214), (360, 1125))
+# ---------------------------------------------------------------- 界面坐标
+#
+# 一律用**屏幕比例**表示，不再出现像素常量。
+#
+# 2026-10-25 实机事故：原实现 `AUTO_READ_TAPS = ((360,640),(450,1214),(360,1125))`
+# 是 720×1280 时代的坐标。设备换成 900×1600 后这三个点全部落空：
+#   * 真正的「自动阅读」在「设置」面板里（实测设备坐标 (450,1452)），三个盲点
+#     一个都没碰到 → 自动阅读从头到尾没被打开，只能靠脚本自己 swipe 硬凑时长；
+#   * 盲点还落在正文中部（y≈1214 / 1125），那里可能压着正文内嵌的
+#     「看小视频领好礼」广告位 → 一点就跳出 ReaderPageActivity，
+#     dwell() 随即抛「已离开正文页」，整轮 35 分钟直接失败（exit 2）。
+#
+# 现在改为语义坐标 + 运行时按 `wm size` 换算，分辨率变化不再失效。
+TOOLBAR_TRIGGER = (0.500, 0.500)      # 正文中部：唤出底部工具栏
+BOTTOM_SETTINGS = (0.626, 0.955)      # 底部工具栏「设置」（第 3 个按钮）
+PANEL_AUTOREAD = (0.500, 0.908)       # 设置面板「自动阅读」（居中一行）
+PANEL_DISMISS = (0.500, 0.300)        # 面板没自动收起时，点正文上方空白
+VIEW_ORIGINAL = (0.694, 0.880)        # 老版本「查看原文」备用入口
+
+# 「自动阅读」开启后的滚动自检：隔这么久抓两帧比较正文区变化。
+AUTOREAD_PROBE_SECONDS = 10.0
+AUTOREAD_PROBE_MIN_RATIO = 0.03
+# 自动阅读疑似停摆时的复查周期（分钟）
+AUTOREAD_RECHECK_MINUTES = 3
 
 PACKAGE = "com.qq.reader"
 READER_ACTIVITY = "ReaderPageActivity"
@@ -186,6 +208,42 @@ def swipe(x1: int, y1: int, x2: int, y2: int, duration_ms: int) -> None:
     adb("shell", "input", "swipe", str(a), str(b), str(c), str(d), str(duration_ms))
 
 
+_screen_size: tuple[int, int] | None = None
+
+
+def screen_size() -> tuple[int, int]:
+    """当前设备逻辑分辨率（优先取 override，其次物理）。"""
+    global _screen_size
+    if _screen_size is None:
+        out = adb("shell", "wm", "size", timeout=15)
+        m = re.search(r"Override size:\s*(\d+)x(\d+)", out)
+        if m is None:
+            m = re.search(r"Physical size:\s*(\d+)x(\d+)", out)
+        if m is None:
+            # 兜底：读不到就按 900×1600（当前实例），至少不崩
+            log(f"⚠ 未能读到 wm size（原始输出 {out.strip()[:80]!r}），按 900x1600 处理")
+            _screen_size = (900, 1600)
+        else:
+            _screen_size = (int(m.group(1)), int(m.group(2)))
+        log(f"设备分辨率：{_screen_size[0]}x{_screen_size[1]}")
+    return _screen_size
+
+
+def tap_frac(fx: float, fy: float) -> None:
+    """按屏幕比例点击：``(0.5, 0.5)`` = 屏幕正中（已为设备像素，不经 _device_scale）。"""
+    w, h = screen_size()
+    adb("shell", "input", "tap", str(int(round(fx * w))), str(int(round(fy * h))))
+
+
+def swipe_up() -> None:
+    """正文区上滑一屏（纵向滚动模式），避让正文中部/底部的广告与评论热点。"""
+    w, h = screen_size()
+    x = int(round(0.5 * w))
+    y1 = int(round(0.66 * h))
+    y2 = int(round(0.22 * h))
+    adb("shell", "input", "swipe", str(x), str(y1), str(x), str(y2), "500")
+
+
 def press_back() -> None:
     adb("shell", "input", "keyevent", "4")
 
@@ -216,11 +274,10 @@ def reader_focus() -> str:
 
 
 def reader_is_foreground(focus: str | None = None) -> bool:
-    """只看前台焦点；窗口列表中的后台 ReaderPageActivity 不能证明正在读书。"""
-    if focus is None:
-        focus = reader_focus()
+    """仅当 mCurrentFocus 或 mFocusedApp 明确指向 ReaderPageActivity 时返回 True。"""
+    text = reader_focus() if focus is None else focus
     for key in ("mCurrentFocus", "mFocusedApp"):
-        lines = [line for line in focus.splitlines() if line.strip().startswith(key + "=")]
+        lines = [line for line in text.splitlines() if line.strip().startswith(key + "=")]
         if lines:
             return any(
                 re.search(r"com\.qq\.reader/(?:com\.qq\.reader)?\.activity\.ReaderPageActivity(?:[\s}])", line)
@@ -635,8 +692,8 @@ def click_target_book(max_attempts: int = 3) -> None:
         log(f"已点击白名单书目（{message}）box={hit_box}")
         if wait_reader_page(8.0):
             return
-        # 未直接进正文：老版本按 (500,1126) 点「查看原文」备用入口
-        tap(500, 1126)
+        # 未直接进正文：老版本「查看原文」备用入口（比例坐标，随分辨率换算）
+        tap_frac(*VIEW_ORIGINAL)
         log("未直接进入正文页，已点「查看原文」备用入口")
         if wait_reader_page(8.0):
             return
@@ -645,18 +702,137 @@ def click_target_book(max_attempts: int = 3) -> None:
     raise BookNotAllowed(f"{last}（{max_attempts} 次尝试均失败）")
 
 
-def best_effort_auto_read() -> None:
-    """盲点「自动阅读」。正文页读不回状态，所以只尝试、不校验。"""
+def _win_capture():
+    """懒加载 Windows 侧抓屏模块（``scripts/win_capture.py``）。
+
+    正文页有 FLAG_SECURE，ADB 截不到图，只能走 Windows 侧抓模拟器窗口。
+    """
     try:
-        for x, y in AUTO_READ_TAPS:
-            if not reader_is_foreground():
-                log("自动阅读按钮操作中前台已变化，停止后续点击并交给正文确认")
-                return
-            tap(x, y)
-            time.sleep(1.0)
-        log("已尝试点击「自动阅读」；本段仍以正文停留计时为准")
-    except Exception as exc:  # noqa: BLE001 - 盲点失败不影响 dwell 计时
-        log(f"自动阅读按钮操作未确认，继续使用正文停留保底：{exc}")
+        import win_capture  # 直接运行脚本时 scripts/ 已在 sys.path
+        return win_capture
+    except ImportError:
+        scripts_dir = str(Path(__file__).resolve().parent)
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        try:
+            import win_capture
+            return win_capture
+        except ImportError as exc:
+            log(f"Windows 侧抓屏不可用（不影响计时）：{exc}")
+            return None
+
+
+def probe_auto_scrolling(seconds: float = AUTOREAD_PROBE_SECONDS) -> bool | None:
+    """抓两帧比较正文区变化，判断「自动阅读」是否真的在滚动。
+
+    返回 ``True``（在滚）/ ``False``（没动）/ ``None``（无法判断：窗口被遮挡等）。
+    """
+    wc = _win_capture()
+    if wc is None:
+        return None
+    before = wc.grab_emulator()
+    if before is None:
+        return None
+    time.sleep(seconds)
+    after = wc.grab_emulator()
+    if after is None:
+        return None
+    ratio = wc.content_change_ratio(before, after)
+    log(f"自动阅读滚动自检：正文区变化 {ratio:.1%}（阈值 {AUTOREAD_PROBE_MIN_RATIO:.0%}）")
+    return ratio >= AUTOREAD_PROBE_MIN_RATIO
+
+
+def _snap():
+    """当前模拟器画面（Windows 侧抓屏，绕开 FLAG_SECURE）。"""
+    wc = _win_capture()
+    if wc is None:
+        return None
+    return wc.grab_emulator()
+
+
+def _bottom_ratio(before, after) -> float:
+    """下半屏（55%~100%）变化率；工具栏/设置面板/自动阅读浮条都在这一段。
+
+    不能只看正文区（15%~80%）：工具栏是覆盖式的，正文几乎不动，用正文区
+    判断会得出「点了没反应」的错误结论（2026-10-25 实测：唤出工具栏时
+    全画面变化 1.45%、下半屏 1.59%，而正文区只有 0.0%）。
+    """
+    wc = _win_capture()
+    if wc is None or before is None or after is None:
+        return -1.0
+    return wc.content_change_ratio(before, after, top_frac=0.55, bottom_frac=1.0)
+
+
+def _tap_expect(pt: tuple[float, float], label: str, min_ratio: float = 0.01,
+                retries: int = 2) -> bool:
+    """点一下**并确认这一步真的生效**，不生效就重点。
+
+    老实现把三次点击当一条不可分的中继打出去，中间不检查，所以只要第一下
+    落在过渡画面/弹窗上，后面两下就全打在正文里 —— 表现就是「点了没反应」。
+    """
+    for attempt in range(1, retries + 1):
+        before = _snap()
+        tap_frac(*pt)
+        time.sleep(1.6)
+        after = _snap()
+        ratio = _bottom_ratio(before, after)
+        if ratio < 0:
+            log(f"「{label}」已点击（抓屏不可用，无法确认画面变化）")
+            return True
+        log(f"「{label}」第 {attempt} 次：下半屏变化 {ratio:.2%}")
+        if ratio >= min_ratio:
+            return True
+    log(f"❌「{label}」连续 {retries} 次点击画面均无变化")
+    return False
+
+
+def enable_auto_read() -> bool:
+    """点开「自动阅读」，并逐步验证每一步真的生效。
+
+    源逻辑上的坑（2026-10-25 实机确认）：
+
+    1. **自动阅读是开关，不是按钮。** 已经开着的时候再点一次会把它关掉。
+       主流程每段都会重新进书，进书后自动阅读状态可能已被保留 —— 老实现
+       无条件点击，等于把开着的关掉，然后 probe 到 0.0% 变化再重试，
+       又关又开反复。所以这里**先探测**：正文在滚就直接返回，一次都不点。
+    2. **工具栏是覆盖层，正文不动。** 判断「这一步生效了吗」必须看下半屏，
+       看正文区会恒为 0%（我的上一版就踩了这个坑）。
+    3. **每一步都要能单独重试。** 三次点击不能当一条不可分中继。
+
+    入口链（实机逐步确认）：点正文中部唤出工具栏 → 「设置」（第 3 个按钮）
+    → 面板居中「自动阅读」→ 面板自动收起，底部出现「自动阅读中 · 设置」浮条。
+    """
+    # ① 先探测：已经在滚就绝不再点（避免把开启态点成关闭态）
+    if probe_auto_scrolling() is True:
+        log("✅ 正文已在自动滚动，「自动阅读」本来就是开着的 —— 跳过点击，避免反向关闭")
+        return True
+
+    # ② 逐步点击，每步都确认生效
+    if not _tap_expect(TOOLBAR_TRIGGER, "唤出底部工具栏"):
+        log("工具栏唤不出来，本段回退为脚本主动翻页")
+        return False
+    if not _tap_expect(BOTTOM_SETTINGS, "打开设置面板"):
+        # 工具栏可能刚自动收起，重新唤出再进设置
+        if not _tap_expect(TOOLBAR_TRIGGER, "重新唤出工具栏"):
+            return False
+        if not _tap_expect(BOTTOM_SETTINGS, "打开设置面板"):
+            return False
+    if not _tap_expect(PANEL_AUTOREAD, "点击自动阅读"):
+        return False
+
+    # ③ 端到端确认：正文是不是真的在滚
+    if probe_auto_scrolling() is True:
+        log("✅ 已开启「自动阅读」（正文在自动滚动）")
+        return True
+
+    log("⚠ 点击链走完但正文没滚动，补点一次「自动阅读」")
+    tap_frac(*PANEL_AUTOREAD)
+    time.sleep(1.6)
+    if probe_auto_scrolling() is True:
+        log("✅ 已开启「自动阅读」（补点后正文在自动滚动）")
+        return True
+    log("❌ 「自动阅读」未生效，本段回退为脚本主动翻页")
+    return False
 
 
 def recover_reader_page(attempt: int, max_attempts: int = 2) -> None:
@@ -690,14 +866,21 @@ def recover_reader_page(attempt: int, max_attempts: int = 2) -> None:
     raise RuntimeError("正文中断后无法确认安全页面，未继续翻页或累计时长")
 
 
-def dwell(minutes: int, segment: int, segments: int) -> None:
-    """在正文页主动翻页并计时。
+def dwell(minutes: int, segment: int, segments: int, autoread: bool = False,
+          recoveries: int = 3) -> None:
+    """在正文页停留计时，并在掉出正文页时尝试自愈。
 
-    仅停留在 ReaderPageActivity 不保证服务端累计阅读时长；MuMu 上自动阅读开关
-    又可能因重复点击而反向关闭。因此每 18 秒补一次纵向翻页，分钟心跳同时确认
-    正文 Activity 仍在前台。
+    2026-10-25 改：
+
+    * 「离开正文页」不再直接判整轮失败。老实现一抛 ``RuntimeError``，35 分钟
+      任务就因为一次误触广告全废（``已离开正文页`` → exit 2）。现在先尝试
+      「返回可截图页 → 回书架 → 重新进书 → 重开自动阅读」，最多 ``recoveries``
+      次，仍不行才失败。
+    * 自动阅读确实开着时不再叠加上滑（两边同时动会互相打断），只有当自动阅读
+      没开起来、或每 ``AUTOREAD_RECHECK_MINUTES`` 分钟复查发现停摆时，才回退
+      为脚本主动翻页。
     """
-    recoveries = 0
+    used_recoveries = 0
     for minute in range(1, minutes + 1):
         while True:
             interrupted = False
@@ -705,8 +888,8 @@ def dwell(minutes: int, segment: int, segments: int) -> None:
                 if not reader_is_foreground():
                     interrupted = True
                     break
-                # 用户已将阅读器设为上下滚动模式；纵向上滑避开正文评论热点。
-                swipe(360, 1050, 360, 350, 500)
+                if not autoread:
+                    swipe(360, 1050, 360, 350, 500)
                 time.sleep(18)
                 if not reader_is_foreground():
                     interrupted = True
@@ -716,12 +899,27 @@ def dwell(minutes: int, segment: int, segments: int) -> None:
                 interrupted = not reader_is_foreground()
             if not interrupted:
                 break
-            recoveries += 1
-            recover_reader_page(recoveries)
-            # 恢复耗时和被中断的分钟不算阅读时长，重新计满这一分钟。
+            used_recoveries += 1
+            recover_reader_page(used_recoveries, max_attempts=recoveries)
+            if autoread:
+                autoread = enable_auto_read()
+
+        # 自动阅读可能中途停摆（换章边界、被弹窗打断），定期复查
+        if autoread and minute % AUTOREAD_RECHECK_MINUTES == 0:
+            verdict = probe_auto_scrolling(6.0)
+            if verdict is False:
+                log("自动阅读疑似停摆（多为章末边界），先翻一页跨过去再复查")
+                swipe_up()
+                time.sleep(3)
+                if probe_auto_scrolling(8.0) is True:
+                    log("✅ 跨过章末后自动阅读已恢复，继续自动模式")
+                else:
+                    log("翻页后仍未见滚动，回退为脚本主动翻页")
+                    autoread = False
+        mode = "自动阅读" if autoread else "主动翻页"
         log(
-            f"正文主动翻页 第 {segment}/{segments} 段：{minute}/{minutes} 分钟"
-            f"（本段剩 {minutes - minute} 分钟）"
+            f"正文停留 第 {segment}/{segments} 段：{minute}/{minutes} 分钟"
+            f"（本段剩 {minutes - minute} 分钟，{mode}）"
         )
 
 
@@ -770,7 +968,6 @@ def main() -> int:
     _client.connect()
     log("Maa 通道已连接（截图 + OCR 可用）")
     from qqreader.maa.display import device_scale, query_display
-
     _device_scale = device_scale(query_display(_adb_path, _adb_address))
     if _device_scale != 1.0:
         log(f"设备分辨率不是 720 宽：adb 点击 / 滑动坐标按 ×{_device_scale:g} 换算")
@@ -790,8 +987,8 @@ def main() -> int:
             why = confirm_allowed_book_on_shelf()
             log(f"书源校验通过：{why}")
             click_target_book()
-            best_effort_auto_read()
-            dwell(dwell_minutes, index, len(plan))
+            autoread = enable_auto_read()
+            dwell(dwell_minutes, index, len(plan), autoread=autoread)
             return_to_capturable()
             log(f"第 {index}/{len(plan)} 段完成，已返回可截图页面")
     except KeyboardInterrupt:

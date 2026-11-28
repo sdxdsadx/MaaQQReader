@@ -7,41 +7,48 @@ __pycache__/
 .ruff_cache/
 .venv/
 venv/
+pytest-of-*/
 
-# 打包产物（scripts\build-gui-exe.cmd 用命令行参数调用 PyInstaller，不依赖 .spec）
+# 打包产物（scripts\build-gui-exe.cmd / scripts\package_release.py）
 build/
 dist/
 *.spec
 *.exe
+*.zip
+*.sha256
 
-# Generated logs, screenshots, runtime data, and local config
-# 日志
+# MaaFramework 本地二进制运行时与 OCR 模型（体积极大，随 GitHub Release 整合包分发）
+dev/
+
+# 日志与截图
 *.log
 *.log.*
 logs/
 **/logs/
-
-# 截图
 screenshots/
 **/screenshots/
 
 # 运行数据与本机配置
 runtime/
+configs/runtime/
 configs/*.local.json
 
-# 通用缓存目录
+# 通用缓存与模拟器残留
 cache/
 **/cache/
 .cache/
 **/.cache/
+Netease/
 
 # 手工备份（备份改用 Git 提交/分支）
 _backup_*/
 *.bak
-*.bak-*
+*.bak*
+*.codex_before_*
 *.orig
 
 # 本机 agent / 工具目录
+_agent/
 .hermes/
 .serena/
 
@@ -50,5 +57,4 @@ mfa/*
 !mfa/interface.json
 !mfa/resource/
 !mfa/agent/
-# MFAAvalonia 运行时写入的界面布局（不是源码）
 mfa/resource/mfa_layout.json

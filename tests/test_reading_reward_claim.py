@@ -7,6 +7,7 @@ from qqreader.tasks.reading_reward import (
     parse_coin_total,
     reading_claim_buttons,
     reading_rewards_complete,
+    reading_task_done,
 )
 
 
@@ -288,3 +289,192 @@ def test_open_reward_page_waits_unknown_start_without_back(no_sleep):
     assert boxes == REWARD
     assert client.clicks() == [ENTRY_CENTER]
     assert client.backs() == []
+
+
+# 2026-11-17 09:09:25 的实机奖励页（720x1280）。卡片里「今日任务已完成」与两个
+# 可点的「领取」同时存在，机器人当时按“已完成”跳过领取，两档奖励都没领到。
+TASK_STATUS_CARD = (
+    ("今日已获赠币267", (40, 170, 200, 40)),
+    ("每日阅读领赠币", (63, 1104, 152, 21)),
+    ("今日任务已完成", (63, 1139, 131, 18)),
+    ("10分钟", (190, 1150, 80, 25)),
+    ("30分钟", (470, 1150, 80, 25)),
+    ("领取", (197, 1186, 37, 21)),
+    ("领取", (483, 1186, 37, 21)),
+    ("明日再来", (565, 1200, 73, 17)),
+    ("每日听书30分钟+20赠币", (60, 1250, 300, 40)),
+)
+
+
+def test_task_status_never_marks_rewards_as_claimed():
+    assert reading_rewards_complete(TASK_STATUS_CARD) is False
+    assert reading_task_done(TASK_STATUS_CARD) is True
+    assert reading_claim_buttons(TASK_STATUS_CARD) == (
+        TASK_STATUS_CARD[5], TASK_STATUS_CARD[6])
+
+
+class _TaskStatusClient:
+    """任务状态文案存在、两档奖励都可领，需要点两次「领取」。"""
+
+    def __init__(self):
+        self.clicks = []
+        self.refreshes = 0
+
+    def start_app(self, _package):
+        return True
+
+    def screencap(self):
+        return _Shot()
+
+    def recognize(self, *_args):
+        if len(self.clicks) >= 2:
+            boxes = (
+                ("今日已获赠币307", (40, 170, 200, 40)),
+                ("每日阅读领赠币", (63, 1104, 152, 21)),
+                ("今日已领40赠币", (63, 1139, 131, 18)),
+                ("已领取", (197, 1186, 37, 21)),
+                ("已领取", (483, 1186, 37, 21)),
+                ("每日听书30分钟+20赠币", (60, 1250, 300, 40)),
+            )
+        elif self.clicks:
+            boxes = (
+                ("今日已获赠币287", (40, 170, 200, 40)),
+                ("每日阅读领赠币", (63, 1104, 152, 21)),
+                ("今日任务已完成", (63, 1139, 131, 18)),
+                ("10分钟", (190, 1150, 80, 25)),
+                ("已领取", (197, 1186, 37, 21)),
+                ("30分钟", (470, 1150, 80, 25)),
+                ("领取", (483, 1186, 37, 21)),
+                ("每日听书30分钟+20赠币", (60, 1250, 300, 40)),
+            )
+        else:
+            boxes = TASK_STATUS_CARD
+        return type("R", (), {"text_boxes": lambda _self: boxes})()
+
+    def click_key(self, key):
+        if key == 4:
+            self.refreshes += 1
+
+    def click(self, x, y):
+        self.clicks.append((x, y))
+        return True
+
+    def swipe(self, *_args):
+        return True
+
+
+def test_claim_clicks_every_row_despite_task_status_text(monkeypatch, tmp_path):
+    import qqreader.tasks.reading_reward as module
+
+    monkeypatch.setattr(module.time, "sleep", lambda _seconds: None)
+    client = _TaskStatusClient()
+
+    result = module.claim_reading_rewards(client, tmp_path, sync_wait_seconds=0)
+
+    assert result.succeeded is True
+    assert result.clicked == 2
+    assert len(client.clicks) == 2
+    assert result.after_coins == 307
+
+
+class _Shot:
+    def save(self, path):
+        from pathlib import Path
+
+        Path(path).write_bytes(b"png")
+
+
+class _SyncDelayClient:
+    """前两次看到的阅读卡还不可领，刷新后两档变为“领取”，领取后显示已领取。"""
+
+    NOT_READY = (
+        ("今日已获赠币10", (40, 170, 200, 40)),
+        ("每日阅读领赠币", (60, 950, 220, 40)),
+        ("去阅读", (540, 960, 100, 40)),
+        ("10分钟", (190, 1150, 70, 25)),
+        ("30分钟", (470, 1150, 70, 25)),
+    )
+    READY = (
+        ("今日已获赠币10", (40, 170, 200, 40)),
+        ("每日阅读领赠币", (60, 950, 220, 40)),
+        ("领取", (180, 1178, 70, 35)),
+        ("领取", (465, 1178, 70, 35)),
+    )
+    DONE = (
+        ("今日已获赠币50", (40, 170, 200, 40)),
+        ("每日阅读领赠币", (60, 950, 220, 40)),
+        ("今日已领40赠币", (60, 990, 220, 30)),
+        ("已领取", (180, 1178, 70, 35)),
+        ("已领取", (465, 1178, 70, 35)),
+    )
+
+    def __init__(self):
+        self.refreshes = 0
+        self.clicks = []
+
+    def start_app(self, _package):
+        return True
+
+    def screencap(self):
+        return _Shot()
+
+    def recognize(self, *_args):
+        if self.clicks:
+            boxes = self.DONE
+        elif self.refreshes >= 2:
+            boxes = self.READY
+        else:
+            boxes = self.NOT_READY
+        return type("R", (), {"text_boxes": lambda _self: boxes})()
+
+    def click_key(self, key):
+        if key == 4:
+            self.refreshes += 1
+
+    def click(self, x, y):
+        self.clicks.append((x, y))
+        return True
+
+    def swipe(self, *_args):
+        return True
+
+
+def test_claim_waits_for_reading_time_sync_before_failing(monkeypatch, tmp_path):
+    import qqreader.tasks.reading_reward as module
+
+    monkeypatch.setattr(module.time, "sleep", lambda _seconds: None)
+    client = _SyncDelayClient()
+
+    result = module.claim_reading_rewards(client, tmp_path, sync_wait_seconds=0)
+
+    assert result.succeeded is True
+    assert client.refreshes == 2
+    assert client.clicks
+    assert list(tmp_path.glob("reading_reward_claim_before_*.png"))
+
+
+def test_claim_completes_when_logged_card_title_is_misread(monkeypatch, tmp_path):
+    import qqreader.tasks.reading_reward as module
+
+    class _MisreadClient(_SyncDelayClient):
+        NOT_READY = tuple(
+            (text.replace("每日阅读领赠币", "每日阅读领赠市"), box)
+            for text, box in _SyncDelayClient.NOT_READY
+        )
+        READY = tuple(
+            (text.replace("每日阅读领赠币", "每日阅读领赠市"), box)
+            for text, box in _SyncDelayClient.READY
+        )
+        DONE = tuple(
+            (text.replace("每日阅读领赠币", "每日阅读领赠市"), box)
+            for text, box in _SyncDelayClient.DONE
+        )
+
+    monkeypatch.setattr(module.time, "sleep", lambda _seconds: None)
+    client = _MisreadClient()
+    result = module.claim_reading_rewards(client, tmp_path, sync_wait_seconds=0)
+
+    assert result.succeeded is True
+    assert client.refreshes == 2
+    assert client.clicks
+    assert result.after_coins == 50

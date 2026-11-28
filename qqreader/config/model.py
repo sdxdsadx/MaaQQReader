@@ -68,6 +68,8 @@ class MachineConfig:
     adb_address: str
     package_name: str = DEFAULT_PACKAGE
     emulator_path: Optional[str] = None
+    #: MuMu 多开实例号；MuMuManager 启动时作为 --vmindex 传入（0 起）。
+    emulator_vm_index: int = 0
     python_executable: Optional[str] = None
     resolution: Tuple[int, int] = DEFAULT_RESOLUTION
     #: 运行记录与源码分离存放（AGENTS.md §4）。
@@ -103,6 +105,14 @@ class MachineConfig:
             "python_executable",
             _optional_text(self.python_executable, "machine.python_executable"),
         )
+        try:
+            object.__setattr__(self, "emulator_vm_index", int(self.emulator_vm_index))
+        except (TypeError, ValueError) as exc:
+            raise ConfigError(
+                f"machine.emulator_vm_index 必须是整数，当前: {self.emulator_vm_index!r}"
+            ) from exc
+        if self.emulator_vm_index < 0:
+            raise ConfigError("machine.emulator_vm_index 必须 >= 0")
         object.__setattr__(self, "resolution", _as_resolution(self.resolution))
         for name in ("screenshot_dir", "log_dir", "record_dir"):
             object.__setattr__(self, name, _as_path(getattr(self, name), f"machine.{name}"))
@@ -154,6 +164,7 @@ class MachineConfig:
         ]
         if self.emulator_path:
             lines.append(f"  emulator_path   = {self.emulator_path}")
+            lines.append(f"  emulator_vm_index = {self.emulator_vm_index}")
         if self.python_executable:
             lines.append(f"  python_executable = {self.python_executable}")
         lines.extend(

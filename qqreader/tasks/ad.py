@@ -56,7 +56,8 @@ def _image_corner_x(png: bytes) -> Optional[tuple[int, int]]:
         import cv2  # type: ignore[import-not-found]
         import numpy as np  # type: ignore[import-not-found]
     except ImportError:
-        return None
+        from .ad_corner import png_corner_x
+        return png_corner_x(png)
     image = cv2.imdecode(np.frombuffer(png, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
     if image is None or image.shape[0] < 160 or image.shape[1] < 260:
         return None
@@ -136,11 +137,22 @@ def _watch_entry_error(context: TaskContext) -> ConditionResult:
     return ConditionResult.no("奖励页入口滚动查找尚未报错")
 
 
+def _external_browse_required(context: TaskContext) -> ConditionResult:
+    text = "".join(context.observation.ocr_texts)
+    required = bool(re.search(r"点击后[，,\s]*(?:看|浏览)\s*30\s*秒.{0,8}奖励", text))
+    return ConditionResult.yes("广告要求进入第三方页面浏览, 无法确认获得奖励") if required else ConditionResult.no("未发现外部浏览要求")
+
+
 def _exit_unconfirmed(context: TaskContext) -> ConditionResult:
     message = context.get("ad_exit_error")
     if message and context.state in (PageState.AD_PLAYING, PageState.AD_RESULT):
         return ConditionResult.yes(str(message))
     return ConditionResult.no("广告退出仍在等待页面确认")
+
+
+def _browse_unconfirmed(context: TaskContext) -> ConditionResult:
+    message = context.get("ad_browse_error")
+    return ConditionResult.yes(str(message)) if message else ConditionResult.no("浏览广告未报错")
 
 
 def build_ad_contract(
@@ -187,6 +199,11 @@ def build_ad_contract(
                 "ad_watch_entry_not_found",
                 callable_condition(_watch_entry_error, "广告入口滚动查找失败"),
                 "首屏及最多 8 次下滑均未找到立即观看入口",
+            ),
+            FatalErrorSpec(
+                "ad_browse_unconfirmed",
+                callable_condition(_browse_unconfirmed, "浏览广告页面未确认"),
+                "浏览广告跳转后未确认页面，停止重复点击",
             ),
             FatalErrorSpec(
                 "ad_exit_unconfirmed",
@@ -254,6 +271,9 @@ class AdTaskAdapter(PlannedTaskAdapter):
         abandon_reward_key: str = feature_key(
             DEFAULT_FEATURE_KEYS, DEFAULT_FEATURE_KEYS.ad_ocr_abandon_reward
         ),
+        abandon_claim_key: str = feature_key(
+            DEFAULT_FEATURE_KEYS, DEFAULT_FEATURE_KEYS.ad_ocr_abandon_claim
+        ),
         close_key: str = feature_key(
             DEFAULT_FEATURE_KEYS, DEFAULT_FEATURE_KEYS.ad_ocr_close
         ),
@@ -282,6 +302,7 @@ class AdTaskAdapter(PlannedTaskAdapter):
         skip_text: str = DEFAULT_FEATURE_KEYS.ad_ocr_skip,
         continue_text: str = DEFAULT_FEATURE_KEYS.ad_ocr_continue,
         abandon_reward_text: str = DEFAULT_FEATURE_KEYS.ad_ocr_abandon_reward,
+        abandon_claim_text: str = DEFAULT_FEATURE_KEYS.ad_ocr_abandon_claim,
         close_text: str = DEFAULT_FEATURE_KEYS.ad_ocr_close,
         claim_exit_text: str = DEFAULT_FEATURE_KEYS.ad_ocr_claim_after_exit,
         force_exit_text: str = DEFAULT_FEATURE_KEYS.ad_ocr_force_exit,
@@ -323,6 +344,7 @@ class AdTaskAdapter(PlannedTaskAdapter):
         self._skip_key = skip_key
         self._continue_key = continue_key
         self._abandon_reward_key = abandon_reward_key
+        self._abandon_claim_key = abandon_claim_key
         self._close_key = close_key
         self._claim_exit_key = claim_exit_key
         self._force_exit_key = force_exit_key
@@ -332,15 +354,14 @@ class AdTaskAdapter(PlannedTaskAdapter):
         self._continue_video_text = continue_video_text
         self._accelerate_offer_texts = tuple(accelerate_offer_texts)
         self._accelerate_offer_button_text = accelerate_offer_button_text
-        self._accelerate_offer_extra_wait_seconds = float(
-            accelerate_offer_extra_wait_seconds
-        )
+        self._accelerate_offer_extra_wait_seconds = float(accelerate_offer_extra_wait_seconds)
         self._watch_text = watch_text
         self._watch_alt_text = watch_alt_text
         self._banner_text = banner_text
         self._skip_text = skip_text
         self._continue_text = continue_text
         self._abandon_reward_text = abandon_reward_text
+        self._abandon_claim_text = abandon_claim_text
         self._close_text = close_text
         self._claim_exit_text = claim_exit_text
         self._force_exit_text = force_exit_text
@@ -372,6 +393,11 @@ class AdTaskAdapter(PlannedTaskAdapter):
 
     def advance(self, context: TaskContext) -> StepResult:
         state = context.decision.state if context.decision is not None else None
+        if state in (PageState.AD_PLAYING, PageState.AD_RESULT):
+            if (_external_browse_required(context).satisfied
+                    and not context.get("ad_browse_finished")
+                    and not context.get("ad_browse_skipped")):
+                return self._browse_reward_ad(context)
         settle = float(context.get("ad_exit_settle_until", 0)) - context.now
         if settle > 0:
             # Close is asynchronous: a fresh screenshot can still contain the
@@ -385,6 +411,18 @@ class AdTaskAdapter(PlannedTaskAdapter):
                 context.data.pop("ad_rating_close_sent", None)
                 context.data.pop("ad_exit_fallbacks", None)
             elif state in (PageState.AD_PLAYING, PageState.AD_RESULT):
+                # 2026-10-23：恢复路径同样要认「放弃领取」。淘宝拉活弹窗是模态的，
+                # 顶部 X 被它挡住，不点这个按钮就永远退不出去（实测 55 次 observe 空转）。
+                for _abandon_text, _abandon_key in (
+                    (self._abandon_reward_text, self._abandon_reward_key),
+                    (self._abandon_claim_text, self._abandon_claim_key),
+                ):
+                    if self._has_text(context, _abandon_text):
+                        context.data.pop("ad_exit_sent_at", None)
+                        context.update_data(ad_offerwall_exit_rounds=0)
+                        return self._execute(
+                            Action.tap_feature(_abandon_key), context
+                        )
                 if self._is_rating_modal(context) and not context.get("ad_rating_close_sent"):
                     context.update_data(ad_rating_close_sent=True)
                     return self._execute(
@@ -411,11 +449,11 @@ class AdTaskAdapter(PlannedTaskAdapter):
                             else self._completed_close_action),
                         Action.press_back(),
                     )
-                    if fallbacks < len(fallback_actions):
+                    if fallbacks < 2 * len(fallback_actions):
                         context.update_data(ad_exit_fallbacks=fallbacks + 1)
                         context.data.pop("ad_exit_sent_at", None)
-                        return self._execute(fallback_actions[fallbacks], context)
-                    context.update_data(ad_exit_error="关闭广告后 20 秒仍未确认返回奖励页")
+                        return self._execute(fallback_actions[fallbacks % len(fallback_actions)], context)
+                    context.update_data(ad_exit_error="关闭广告后 45 秒仍未确认返回奖励页")
                     return StepResult.noop("广告退出未确认；停止重复返回，保留当前页面")
                 context.data.pop("ad_exit_sent_at", None)
         entry_transition = float(
@@ -463,6 +501,12 @@ class AdTaskAdapter(PlannedTaskAdapter):
                         actions=(ActionKind.TAP_POINT.value,),
                         progress=True,
                     )
+                # ★首页可能停在「书城」tab，奖励入口在「书架」tab ——
+                # 先点底部书架 tab 重试，而不是直接判死。
+                shelf_taps = int(context.get("ad_shelf_tab_nav_taps", 0))
+                if shelf_taps < 3:
+                    context.update_data(ad_shelf_tab_nav_taps=shelf_taps + 1)
+                    return self._execute(Action.tap_point(89, 1263), context)
                 message = "无法从首页定位奖励入口并确认进入奖励页"
                 context.update_data(
                     ad_watch_entry_error=message,
@@ -496,6 +540,8 @@ class AdTaskAdapter(PlannedTaskAdapter):
                     return self._execute(Action.press_back(), context)
             context.update_data(
                 ad_initial_wait_done=False, ad_play_waits=0,
+                ad_browse_finished=False,
+                ad_browse_skipped=False,
                 ad_scroll_phase="wait", ad_scroll_swipes=0,
                 ad_live_exit_pending=False,
                 ad_offerwall_exit_rounds=0,
@@ -529,6 +575,15 @@ class AdTaskAdapter(PlannedTaskAdapter):
                         progress=False,
                     )
                 text, (x, y, width, height) = entry
+                # 只在确实看到任务卡计数增长时重置无效广告预算。
+                card_text = "".join(context.observation.ocr_texts)
+                counter = re.search(r"(\d+)\s*/\s*12", card_text)
+                if counter is not None:
+                    current = int(counter.group(1))
+                    previous = int(context.get("ad_observed_counter", current))
+                    if current > previous:
+                        context.update_data(ad_browse_unsupported=0)
+                    context.update_data(ad_observed_counter=current)
                 if not self._navigation_client.click(
                     x + width // 2, y + height // 2
                 ):
@@ -580,7 +635,11 @@ class AdTaskAdapter(PlannedTaskAdapter):
                 self._has_text(context, item) for item in self._live_texts
             )
             is_offerwall = self._is_offerwall(context)
-            if is_offerwall or self._has_text(context, self._abandon_reward_text):
+            if (
+                is_offerwall
+                or self._has_text(context, self._abandon_reward_text)
+                or self._has_text(context, self._abandon_claim_text)
+            ):
                 return self._handle_offerwall(context)
             if not is_live and not context.get("ad_initial_wait_done"):
                 context.update_data(ad_initial_wait_done=True)
@@ -666,6 +725,66 @@ class AdTaskAdapter(PlannedTaskAdapter):
                 return self._execute(Action.tap_feature(self._close_key), context)
         return super().advance(context)
 
+    def _browse_reward_ad(self, context: TaskContext) -> StepResult:
+        """明确的浏览广告：识别按钮→确认离开广告→只等待→返回核对次数。"""
+        from .reading_reward import RewardCaptchaBlocked
+
+        client = self._navigation_client
+        if client is None:
+            context.update_data(ad_browse_error="浏览广告缺少设备客户端")
+            return StepResult.noop("无法确认浏览广告的跳转")
+
+        def frame():
+            shot = client.screencap()
+            boxes = client.recognize("OCR", {}, shot).text_boxes()
+            text = "".join(label for label, _ in boxes)
+            if any(marker in text for marker in
+                   ("安全验证", "拖动滑块", "拖动下方滑块", "完成拼图")):
+                raise RewardCaptchaBlocked("浏览广告遇到验证码，等待人工处理")
+            return boxes, text
+
+        boxes, text = frame()
+        button = next((box for label, box in boxes
+                       if label.strip() in {"了解详情", "查看详情", "立即查看"}), None)
+        if button is None:
+            skipped = int(context.get("ad_browse_unsupported", 0)) + 1
+            context.update_data(ad_browse_unsupported=skipped, ad_browse_skipped=True)
+            if skipped > 3:
+                context.update_data(ad_browse_error="连续4条浏览广告均没有安全的详情入口，停止并保留现场")
+                return StepResult.noop("广告库存持续只提供购买或下载入口")
+            close = self._visible_corner_close(context)
+            if close is not None:
+                return self._execute(close, context)
+            return StepResult.noop("本条广告无详情入口，等待关闭按钮；不点击购买或下载")
+        x, y, width, height = button
+        if not client.click(x + width // 2, y + height // 2):
+            context.update_data(ad_browse_error="浏览广告入口点击未成功")
+            return StepResult.noop("浏览入口点击失败")
+        landed = False
+        for _ in range(6):
+            context.clock.sleep(2, context.token)
+            _, text = frame()
+            if text and not re.search(r"点击后[，,\s]*(?:看|浏览)\s*30\s*秒", text):
+                landed = True
+                break
+        if not landed:
+            context.update_data(ad_browse_error="点击了解详情后未确认进入浏览页，停止重复点击")
+            return StepResult.noop("浏览页跳转未确认")
+        for _ in range(7):
+            context.clock.sleep(5, context.token)
+            _, text = frame()
+            if any(marker in text for marker in ("授权登录", "登录后领取", "请先登录")):
+                context.update_data(ad_browse_error="浏览页要求登录或授权，停止并保留现场")
+                return StepResult.noop("浏览页要求人工操作")
+        # 已确认是由本次点击打开的详情页，仅返回一次；不点商品、下载或授权。
+        if not any(marker in text for marker in ("今日已获赠币", "看小视频领好礼", "用户等级")):
+            client.click_key(4)
+        context.clock.sleep(2, context.token)
+        frame()
+        context.update_data(ad_browse_finished=True, ad_initial_wait_done=True)
+        return StepResult("浏览广告详情页35秒后返回，等待广告卡次数确认",
+                          actions=("AD_BROWSE", "WAIT", "PRESS_BACK"), progress=True)
+
     def _execute(self, action: Action, context: TaskContext) -> StepResult:
         step = super()._execute(action, context)
         if step.progress and context.state in (PageState.AD_PLAYING, PageState.AD_RESULT):
@@ -684,16 +803,10 @@ class AdTaskAdapter(PlannedTaskAdapter):
         return step
 
     def _handle_accelerate_offer(self, context: TaskContext) -> Optional[StepResult]:
-        """「获得加速机会」弹窗：点「继续播放视频内容」，弹窗消失后多等 30 秒。
-
-        2026-10-12 实机：「我要加速领奖」含旧文案「我要加速」，被点后跳到第三方
-        应用详情页，三次 ``ad_exit_unconfirmed``。弹窗挂着时倒计时不走（停在 27 秒），
-        所以点掉后要在原等待时长上再加 30 秒把剩余的看完。
-        """
-        # 退出确认框叠在弹窗上时（10-04「确定要退出吗」），先走原有的退出处理。
+        """「获得加速机会」弹窗：点「继续播放视频内容」，弹窗消失后多等 30 秒。"""
         has_exit_modal = any(
             self._has_text(context, label)
-            for label in (self._force_exit_text, self._abandon_reward_text)
+            for label in (self._force_exit_text, self._abandon_reward_text, self._abandon_claim_text)
         )
         is_offer = not has_exit_modal and any(
             self._has_text(context, item) for item in self._accelerate_offer_texts
@@ -704,11 +817,9 @@ class AdTaskAdapter(PlannedTaskAdapter):
                 Action.tap_feature(self._continue_video_key), context
             )
         if is_offer and self._has_text(context, self._accelerate_offer_button_text):
-            # 底部小字没被 OCR 读到：等下一帧，不能退回去点加速按钮。
             return self._execute(Action.wait(2.0), context)
         if not context.get("ad_accelerate_offer_wait_pending"):
             return None
-        # 重新截图后弹窗已不在，才开始计时。
         seconds = self._accelerate_offer_extra_wait_seconds
         if not context.get("ad_initial_wait_done"):
             seconds += self._initial_wait_seconds
@@ -756,11 +867,16 @@ class AdTaskAdapter(PlannedTaskAdapter):
                 self._visible_corner_close(context) or Action.tap_point(53, 112),
                 context,
             )
-        if self._has_text(context, self._abandon_reward_text):
-            context.update_data(ad_offerwall_exit_rounds=0)
-            return self._execute(
-                Action.tap_feature(self._abandon_reward_key), context
-            )
+        # 两种文案都要认：老广告是「放弃奖励」，淘宝拉活弹窗是「放弃领取」。
+        for _abandon_text, _abandon_key in (
+            (self._abandon_reward_text, self._abandon_reward_key),
+            (self._abandon_claim_text, self._abandon_claim_key),
+        ):
+            if self._has_text(context, _abandon_text):
+                context.update_data(ad_offerwall_exit_rounds=0)
+                return self._execute(
+                    Action.tap_feature(_abandon_key), context
+                )
 
         if any(self._has_text(context, item) for item in self._completed_texts):
             # 「恭喜获得奖励」已出现：奖励已到手，这类卡片不响应返回键，
@@ -868,6 +984,7 @@ def build_ad_definition(
         skip_key=feature_key(keys, keys.ad_ocr_skip),
         continue_key=feature_key(keys, keys.ad_ocr_continue),
         abandon_reward_key=feature_key(keys, keys.ad_ocr_abandon_reward),
+        abandon_claim_key=feature_key(keys, keys.ad_ocr_abandon_claim),
         close_key=feature_key(keys, keys.ad_ocr_close),
         claim_exit_key=feature_key(keys, keys.ad_ocr_claim_after_exit),
         force_exit_key=feature_key(keys, keys.ad_ocr_force_exit),
@@ -881,6 +998,7 @@ def build_ad_definition(
         skip_text=keys.ad_ocr_skip,
         continue_text=keys.ad_ocr_continue,
         abandon_reward_text=keys.ad_ocr_abandon_reward,
+        abandon_claim_text=keys.ad_ocr_abandon_claim,
         close_text=keys.ad_ocr_close,
         claim_exit_text=keys.ad_ocr_claim_after_exit,
         force_exit_text=keys.ad_ocr_force_exit,

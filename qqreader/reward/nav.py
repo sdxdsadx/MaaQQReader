@@ -42,7 +42,7 @@ _SHELF_ENTRY_MARKERS = (
     "再读",
 )
 _INTRO_MARKERS = ("继续阅读", "开始阅读", "免费阅读", "阅读全文")
-_BOOKSTORE_MARKERS = ("男生", "女生", "排行榜", "本周强推", "今日必读", "高分必读")
+_BOOKSTORE_MARKERS = ("男生", "女生", "排行榜", "本周强推", "今日必读", "高分必读", "书库", "全场听书得赠币")
 _BODY_CHAPTER = re.compile(r"第\s*\d+\s*章")
 _CLOSE_TEXTS = frozenset(("X", "x", "×"))
 
@@ -72,7 +72,7 @@ def _shelf_reward_button(boxes: Sequence[OcrBox]) -> Optional[OcrBox]:
     """优先定位书架顶部时长卡右侧的领币按钮，排除底部悬浮领币图标。"""
     for item in boxes:
         label, (x, y, _, _) = item
-        if x >= 420 and y < 300 and re.fullmatch(r"领\s*\d+\s*赠币|签到领赠币", label.strip()):
+        if x >= 420 and y < 1150 and re.fullmatch(r"(?:领\s*\d+\s*赠币|签到领赠币)\s*[>＞›]?", label.strip()):
             return item
     return None
 
@@ -215,7 +215,12 @@ def goto_reward_page(
 
         bookstore_hits = sum(marker in text for marker in _BOOKSTORE_MARKERS)
         if bookstore_hits >= 2:
-            client.click(70, 1250)
+            shelf = next((b for t, b in boxes if t.strip() == "书架" and b[1] > 1150), None)
+            if shelf is not None:
+                # 底部标签文字可能落在 tab 命中区外缘，点击其上方图标区更稳定。
+                client.click(shelf[0] + shelf[2] // 2, shelf[1] - 28)
+            else:
+                client.click(70, 1250)
             _sleep(settle_seconds, sleep)
             continue
 
@@ -255,7 +260,7 @@ def find_watch_entry(
         if scroll_no < max_scrolls:
             if toward_top is None:
                 toward_top = _contains_any(
-                    text, ("抽奖回馈", "回到顶部", "连续签到180天")
+                    text, ("抽奖回馈", "回到顶部", "连续签到180天", "玩游戏领赠币", "游戏任意充值")
                 )
             if toward_top:
                 # 手指向下滑，页面内容回到更靠上的视频任务区域。

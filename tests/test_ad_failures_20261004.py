@@ -118,7 +118,8 @@ def test_level_my_tab_missed_click_retries_then_confirms_my_page():
     assert node == 'LevelClickMyTabAgain'
     node, _ = first_match(data, node, frame('level_my_return'))
     assert node == 'LevelMyPageReady'
-    assert data['LevelClickMyTabAgain']['max_hit'] == 2
+    # 2026-10-28 实机放宽到 3 次重试（见 test_daily_failures_20261028.py）
+    assert data['LevelClickMyTabAgain']['max_hit'] >= 2
 
 
 def test_level_known_promo_is_confirmed_before_scoped_close():

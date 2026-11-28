@@ -32,6 +32,7 @@ def run_adb(
             errors="replace",
             timeout=timeout,
             check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -94,6 +95,7 @@ def _screencap_bytes(adb_path: str, address: str, *, timeout: float = 15.0) -> b
             capture_output=True,
             timeout=timeout,
             check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         if result.returncode == 0:
             return result.stdout or b""
