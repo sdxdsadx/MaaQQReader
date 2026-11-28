@@ -267,12 +267,13 @@ def test_default_registry_uses_config_enabled_and_timeout() -> None:
     assert isinstance(registry.get(AD_TASK_NAME).captcha_guard, ManualCaptchaGuard)
 
 
-def test_default_registry_rejects_auto_solver_without_guard() -> None:
-    config = _config_with({}, captcha={"solver": "ddddocr"})
-    with pytest.raises(ConfigError, match="captcha_guard"):
-        build_default_registry(
-            QueueObserver([home_observation()]), SimulatedDevice(), config=config
-        )
+def test_default_registry_builds_auto_solver_without_injected_guard() -> None:
+    from qqreader.captcha.guard import VerifyingCaptchaGuard
+    config = _config_with({}, captcha={"solver": "slide", "max_attempts": 2})
+    registry = build_default_registry(
+        QueueObserver([home_observation()]), SimulatedDevice(), config=config
+    )
+    assert all(isinstance(item.captcha_guard, VerifyingCaptchaGuard) for item in registry)
 
 
 def test_default_registry_accepts_injected_guard_for_auto_solver() -> None:

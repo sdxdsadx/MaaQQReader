@@ -89,8 +89,8 @@
         {
             "name": "外部应用每日流程",
             "entry": "QQR_DailyExternalAppFlow",
-            "description": "可选：只处理大众点评和百度地图，不打开京东。",
-            "default_check": false,
+            "description": "仅打开大众点评（2026-11-08起不再打开百度地图），逐行核对任务完成状态。",
+            "default_check": true,
             "option": [
                 "DailyExternalAppFlow.settings"
             ],
@@ -429,7 +429,12 @@
                 },
                 {
                     "name": "外部应用每日流程",
-                    "enabled": false
+                    "enabled": true,
+                    "option": {
+                        "DailyExternalAppFlow.settings": {
+                            "timeout_minutes": "30"
+                        }
+                    }
                 },
                 {
                     "name": "等级页广告每日流程",

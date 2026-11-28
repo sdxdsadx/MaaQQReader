@@ -138,6 +138,7 @@ class DailyFlowRun:
     steps: list[FlowStepRecord]
     state: FlowRunState = FlowRunState.RUNNING
     ended_at: Optional[datetime] = None
+    assessment: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def start(
@@ -324,6 +325,7 @@ class DailyFlowRun:
             "config_path": self.config_path,
             "state": self.state.value,
             "counts": self.counts(),
+            "assessment": self.assessment,
             "steps": [step.to_dict() for step in self.steps],
         }
 

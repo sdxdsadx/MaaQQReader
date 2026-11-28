@@ -1,17 +1,23 @@
-"""每日任务调度脚本：阅读→听书→游戏→广告，一条命令跑完今日全部任务。
-用法: python scripts/daily_all.py [--skip-ad] [--ad-minutes N] [--game-minutes N]
+"""每日任务：阅读→听书→游戏→奖励页广告→等级页广告→外部应用。
+用法: python scripts/daily_all.py [--plan-only] [--force] [--skip-ad] [--game-minutes N]
+运行前按北京时间04:00业务日读取成功记录, 已完成任务跳过; 短时试跑不抵扣正式任务。
 日志: runtime/logs/daily_all_YYYYMMDD.log
 任务链:
   1. DailyReadingFlow  (legacy DirectReadingFlow, 挂机阅读攒时长)
   2. DailyAudiobookFlow(legacy, 听书)
   3. DailyGameFlow     (新流程, 在线挂机)
-  4. DailyAdFlow       (新流程, 12 层看广告领礼)
+  4. DailyAdFlow       (已验证专用脚本, 12/12广告与滑块处理)
+  5. DailyLevelAdFlow  (等级页赠币、积分广告)
+  6. DailyExternalAppFlow (大众点评、百度地图)
 任一任务失败不阻断后续；但每项启动前都先做交接检查（QQR-53，与 GUI 相同）：
 现场确认在书架才启动，无法确认则跳过该项，发现验证码则停止全部后续任务。
 """
 from __future__ import annotations
 
 import argparse
+import os
+import json
+import os
 import subprocess
 import sys
 import time
@@ -37,6 +43,38 @@ PY = sys.executable
 RUN_TASK = ROOT / "scripts" / "run_task.py"
 CONFIG = ROOT / "configs" / "qqreader.local.json"
 LOGDIR = ROOT / "runtime" / "logs"
+
+
+def inherit_scheduler_device():
+    """Use the endpoint resolved for this run, including all child tasks."""
+    endpoint = os.environ.get("ANDROID_SERIAL", "").strip()
+    if endpoint:
+        os.environ["QQREADER_ADB_ADDRESS"] = endpoint
+        print(f"[设备] 使用调度器实际连接地址 {endpoint}", flush=True)
+
+
+def bind_mumu_device(machine) -> str:
+    """Give every child the verified port of this exact MuMu instance."""
+    if not machine.emulator_path:
+        return ""
+    vm_config = (Path(machine.emulator_path).parent.parent / "vms" /
+                 f"MuMuPlayer-12.0-{machine.emulator_vm_index}" / "configs" / "vm_config.json")
+    try:
+        data = json.loads(vm_config.read_text(encoding="utf-8"))
+        port = int(data["vm"]["nat"]["port_forward"]["adb"]["host_port"])
+        if not 0 < port <= 65535:
+            return ""
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    address = f"127.0.0.1:{port}"
+    from qqreader.maa.adb import run_adb
+    run_adb(str(machine.adb_path), "connect", address)
+    boot = run_adb(str(machine.adb_path), "-s", address, "shell", "getprop", "sys.boot_completed")
+    if boot is None or boot.returncode != 0 or boot.stdout.strip() != "1":
+        return ""
+    os.environ["QQREADER_ADB_ADDRESS"] = address
+    print(f"[设备绑定] MuMu实例{machine.emulator_vm_index}实际地址={address}，传递给全部子任务", flush=True)
+    return address
 
 
 def _find_nearby_claim(boxes, card_markers=("每日听书", "已听")):
@@ -122,119 +160,77 @@ def run_handoff(next_task: str, report_path: Path) -> int:
 
 
 def claim_audiobook_reward(config_path: str | Path = CONFIG) -> bool:
-    """听书 SUCCESS 后去奖励页领「每日听书30分钟+20赠币」。
-    路径：书架 → 时长兑赠币入口 → 下滑找听书卡「立即领取」→ 点。"""
-    import subprocess
-    import sys as _sys
-    _ROOT2 = Path(__file__).resolve().parents[1]
-    if str(_ROOT2) not in _sys.path:
-        _sys.path.insert(0, str(_ROOT2))
+    """确认暂停听书，再由公共导航进入奖励页定向领取。"""
     from qqreader.config import load_config
     from qqreader.maa.factory import build_maa_client
+    from qqreader.tasks.audiobook_reward import claim_audiobook_rewards, pause_audiobook
+    from qqreader.tasks.reading_reward import checked_reward_boxes
 
     config = load_config(config_path)
     client = build_maa_client(config)
     try:
         client.connect()
-    except Exception as exc:
-        print(f"[听书领取] 连接失败: {exc}", flush=True)
-        return False
-
-    def ocr():
-        s = client.screencap()
-        return client.recognize("OCR", {}, s).text_boxes()
-
-    def try_claim_on_current_page() -> bool:
-        boxes = ocr()
-        if _audiobook_reward_done(boxes):
-            print("[听书领取] 今日奖励已领取", flush=True)
-            return True
-        claim = _find_nearby_claim(boxes)
-        if claim is None:
+        checked_reward_boxes(client)
+        if not pause_audiobook(client, config.machine):
             return False
-        _text, box = claim
-        client.swipe(
-            box[0] + box[2] // 2,
-            box[1] + box[3] // 2,
-            box[0] + box[2] // 2,
-            box[1] + box[3] // 2,
-            60,
+        return claim_audiobook_rewards(
+            client, Path(config.machine.screenshot_dir), package=config.machine.package_name,
         )
-        time.sleep(2.5)
-        verified = _audiobook_reward_done(ocr())
-        print(
-            "[听书领取] " + ("领取后状态已确认" if verified else "点击后未确认已领取"),
-            flush=True,
-        )
-        return verified
-
-    try:
-        if try_claim_on_current_page():
-            print("[听书领取] 已点领取", flush=True)
-            return True
-        # 回书架
-        s = client.screencap()
-        if not any(t.strip() == "书架" and b[1] < 100 for t, b in ocr()):
-            client.swipe(89, 1263, 89, 1263, 60)
-            time.sleep(2.5)
-        # 听书结束后书架左下角仍可能保留播放悬浮条。先关闭它，避免透明
-        # 控制层拦截奖励入口；金额每天变化，不能依赖固定的「领20赠币」。
-        boxes = ocr()
-        float_close = _find_audiobook_float_close(boxes)
-        if float_close is not None:
-            _text, box = float_close
-            client.swipe(
-                box[0] + box[2] // 2,
-                box[1] + box[3] // 2,
-                box[0] + box[2] // 2,
-                box[1] + box[3] // 2,
-                60,
-            )
-            time.sleep(2.5)
-            boxes = ocr()
-            print("[听书领取] 已关闭听书悬浮框", flush=True)
-
-        # 点书架顶部的时长/赠币入口
-        entry = _find_shelf_reward_entry(boxes)
-        if entry is None:
-            print("[听书领取] 未找到奖励入口", flush=True)
-            return False
-        _text, b = entry
-        client.swipe(b[0] + b[2] // 2, b[1] + b[3] // 2, b[0] + b[2] // 2, b[1] + b[3] // 2, 60)
-        time.sleep(4)
-        # 下滑找听书卡「立即领取」
-        for _ in range(5):
-            if try_claim_on_current_page():
-                print("[听书领取] 已点领取", flush=True)
-                return True
-            client.swipe(360, 1100, 360, 600, 450)
-            time.sleep(1.8)
-        print("[听书领取] 未找到听书卡领取按钮（可能已领）", flush=True)
-        return False
     finally:
         client.close()
 
 
-def main() -> int:
+def _main() -> int:
+    global PY
+    inherit_scheduler_device()
     ap = argparse.ArgumentParser()
     ap.add_argument("--skip-reading", action="store_true")
     ap.add_argument("--skip-audiobook", action="store_true")
     ap.add_argument("--skip-game", action="store_true")
     ap.add_argument("--skip-ad", action="store_true")
+    ap.add_argument("--skip-level-ad", action="store_true")
+    ap.add_argument("--skip-external-app", action="store_true")
+    ap.add_argument("--force", action="store_true", help="忽略当日成功记录, 强制重跑所选任务")
+    ap.add_argument("--plan-only", action="store_true", help="仅显示当日剩余任务, 不操作设备")
     ap.add_argument("--game-minutes", type=int, default=22,
                     help="游戏挂机时长（22 分钟含结算缓冲，服务器按 20 分钟档计）")
     args = ap.parse_args()
 
     plan: list[tuple[str, list[str]]] = []
     if not args.skip_reading:
-        plan.append(("DailyReadingFlow", []))
+        plan.append(("DailyReadingFlow", ["--minutes", "35"]))
     if not args.skip_audiobook:
-        plan.append(("DailyAudiobookFlow", []))
+        plan.append(("DailyAudiobookFlow", ["--minutes", "35"]))
     if not args.skip_game:
         plan.append(("DailyGameFlow",
                      ["--duration-minutes", str(args.game_minutes)]))
     if not args.skip_ad:
         plan.append(("DailyAdFlow", []))
+    if not args.skip_level_ad:
+        plan.append(("DailyLevelAdFlow", []))
+    if not args.skip_external_app:
+        plan.append(("DailyExternalAppFlow", []))
+
+    from qqreader.config import load_config
+    from qqreader.daily_plan import completed_today
+    config = load_config(CONFIG)
+    if not args.plan_only and config.machine.emulator_path:
+        if not bind_mumu_device(config.machine):
+            print('[设备错误] 无法验证当前 MuMu 实例端口, 停止本轮以避免继续使用旧地址', flush=True)
+            return 12
+        config = load_config(CONFIG)
+    # GameFlow may invoke this lightweight planner with an embedded Python.
+    # Actual tasks need the configured runtime (OpenCV, tkinter, captcha tools).
+    if config.machine.python_executable:
+        PY = str(config.machine.python_executable)
+    done = {} if args.force else completed_today((config.machine.record_dir, ROOT / "runtime" / "records"))
+    for task, _extra in plan:
+        if task in done:
+            print(f"[动态计划] {task} 今日已完成, 跳过；证据={done[task]}", flush=True)
+    plan = [(task, extra) for task, extra in plan if task not in done]
+    print("[动态计划] 待运行：" + (" → ".join(task for task, _ in plan) or "无"), flush=True)
+    if args.plan_only:
+        return 0
 
     if not plan:
         print("没有需要执行的任务。")
@@ -292,6 +288,11 @@ def main() -> int:
         print("\n[流水线] 已停止；当前任务取消，后续任务跳过。", flush=True)
         return 130
 
+    from qqreader.daily_plan import reconcile_run
+    reconcile_run(flow, (config.machine.record_dir, ROOT / "runtime" / "records"))
+    recorder.save(flow)
+    for warning in flow.assessment.get("warnings", []):
+        print(f"[warning] {warning}", flush=True)
     print("\n===== 汇总 =====")
     duration_by_task = {task: dt for task, _code, dt in results}
     for step in flow.steps:
@@ -300,6 +301,19 @@ def main() -> int:
     print(f"流水线状态：{flow.state.value}")
     print(f"流水线记录：{record_path}")
     return 0 if flow.state is FlowRunState.SUCCEEDED else 1
+
+
+def main() -> int:
+    # Read-only planning must never shut down a device.
+    if "--plan-only" in sys.argv[1:] or "--help" in sys.argv[1:] or "-h" in sys.argv[1:]:
+        return _main()
+    from qqreader.config import load_config
+    from qqreader.emulator_cleanup import shutdown_emulator
+    machine = load_config(CONFIG).machine
+    try:
+        return _main()
+    finally:
+        shutdown_emulator(machine)
 
 
 if __name__ == "__main__":

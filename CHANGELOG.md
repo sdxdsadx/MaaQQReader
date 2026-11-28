@@ -21,6 +21,446 @@
 
 ---
 
+## 2026-11-28 · 仓库整理、双线合并、AI 快速上手提示词与 Windows 整合包发布
+
+**触发**：用户要求整理本地 QQ 阅读自动化脚本、打包并上传到 GitHub 仓库 `sdxdsadx/MaaQQReader`，并配置快速上手提示词降低新用户部署门槛。
+
+| 任务/模块 | 现象 | 根因 | 修改 |
+| --- | --- | --- | --- |
+| 仓库卫生与双线整合 | 本地 `E:\MaaQQReader`（含 2026-10-27 至 2026-11-28 实战修复）长期滞留在 `dcac7bf` 脏工作区，散落 22 个 `.bak*`、`_agent/` 与探测脚本；远端 `master`（`a55b089`）含 2026-10-28 可移植适配但也混入 476 个临时调试脚本及 `runtime/screenshots/ad_watch/captcha_now.png` | 原远端 URL 残留已失效的 `ghfast.top` 前缀，导致本地与远端分叉且未及时整理入库 | 修复远端为直连 `https://github.com/sdxdsadx/MaaQQReader.git`；基于 `master` 开分支合并本地全量实战修复（`daily_plan.py`、`emulator_cleanup.py`、`level_ad.py`、`external_app.py`、`audiobook_reward.py`、`mvp_ad_flow.py`、`mvp_daily.py`、`adb_guard.py`、`live_captcha_auto.py`、2026-11-28 `CREATE_NO_WINDOW` 防黑框）与远端可移植能力（多模拟器自动发现、分辨率/DPI 检查、静止画面安全挂机、QQR-55 阅读中断防误点、legacy 资源隔离）；清理 476 个冗余调试脚本、`.bak*`、`_agent/` 并取消跟踪 `runtime/screenshots/ad_watch/captcha_now.png` |
+| 可移植与一键环境配置 | `mvp_ad_flow.py`、`mvp_daily.py` 写死 `E:\MaaQQReader`；听书依赖被忽略的 `_backup_old_project_*`；示例配置相对路径落入 `configs/runtime/` | 历史本机路径未动态解析；缺少新用户初始化入口 | 改为 `Path(__file__).resolve().parents[1]`；新增便携听书运行器 `scripts/run_maa_ad.py`（`run_task.py` 优先发现并兼容旧目录）；新增 `scripts/setup_env.py`（只读体检、`--create-venv`、`--install-deps --mirror`、`--init-config`、`--doctor`）；`configs/qqreader.example.json/.yaml` 改用 `../dev` 与 `../runtime/...` 相对路径；`启动QQReaderGUI.cmd` 保留内置 Tkinter GUI 默认入口与 `QQREADER_AUTOMATED=1` 兼容，同时集成多模拟器自动发现与 `mfa`/`classic` 参数 |
+| 快速上手提示词与 Skill | 新用户或 AI 助手缺少结构化上手指引 | 仅有人工文档，缺少面向 AI 编程助手的即拷即用提示词与 Skill | 新增 `PROMPTS.md`、`prompts/01~05-*.md`（安装体检 / 书目与 1 分钟试跑 / 每日定时 / 故障诊断 / 二次开发）与 `.claude/skills/qqreader-quickstart/SKILL.md`，更新 `README.md` 顶部一键上手入口 |
+| Windows 发布打包 | 旧 `package_release.py` 硬编码 09-23 版本与固定盘符，且不含新核心脚本与提示词 | 未随最新架构升级 | 重写 `scripts/package_release.py`（参数化 `--version`、显式脚本白名单、自动附带 `dev/` 运行时与提示词、`MANIFEST.sha256.json` 与个人文件拦截门禁，修正路径前缀过滤避免误排 `qqreader/runtime/`） |
+
+**改动文件**：`README.md`、`PROMPTS.md`、`prompts/01~05-*.md`、`.claude/skills/qqreader-quickstart/SKILL.md`、`AGENTS.md`、`CHANGELOG.md`、`.gitignore`、`requirements.txt`、`启动QQReaderGUI.cmd`、`configs/qqreader.example.json`、`configs/qqreader.example.yaml`、`mfa/interface.json`、`qqreader/`（`daily_plan.py`、`emulator_cleanup.py`、`page/feature_keys.py`、`reward/nav.py`、`runner/runner.py`、`tasks/{ad,ad_corner,audiobook_reward,defaults,external_app,game,level_ad,reading_reward}.py`、`gui/{app,dynamic_plan,task_catalog}.py`、`config/{loader,model}.py`、`maa/adb.py`、`runner/handoff.py`、`workflow.py`）、`scripts/`（`setup_env.py`、`run_maa_ad.py`、`package_release.py`、`run_task.py`、`daily_all.py`、`auto_read_30min.py`、`dynamic_plan.py`、`adb_guard.py`、`live_captcha_auto.py`、`live_sendevent.py`、`mvp_ad_flow.py`、`mvp_daily.py`、`win_capture.py`；删除 476 个临时调试脚本）、`tests/`（新增 `test_release_and_quickstart_20261128.py` 与 10–11 月全量回归测试/夹具；更新 3 处 `.bak` 文件存在性旧断言为源码符号断言）。
+**验证**：
+- 定向回归 22 个测试文件（含新 `test_release_and_quickstart_20261128.py`、多模拟器/分辨率/冻结安全网/MFA/阅读中断/广告与等级页全量回归）全部通过；
+- 全量 `pytest`：20 failed, 1127 passed, 6 skipped in 48.12s（合并前基线 22 失败 → 合并后降至 20 失败，新增失败 0，且修复 2 项既有失败；剩余 20 项均为既有历史/缺少 PIL 断言）；
+- 发布包 `dist/QQReader-2026.11.28-windows.zip` 解压至含中文与空格路径实测：`py_compile` 全过、`setup_env.py --json` 返回 0（`ok=true`、`maa_runtime_ready=true`）、包内 `test_release_and_quickstart_20261128.py` 7/7 通过；
+- 实机：未重新启动模拟器跑每日流程（本机现有 `configs/qqreader.local.json`、`runtime/`、`.venv/`、`dev/` 保持完好且校验可正常加载）。
+**未覆盖 / 遗留**：本次未实机重跑 1 分钟试跑；20 项历史遗留单元测试失败（如 40/35 秒广告断言、缺少 `PIL`、`mvp_daily` 测试桩 bytes/str 类型差异）留待后续专项清理。
+**分支**：`antigravity/organize-package-prompts-20261128`（合并至 `master` 并发布 Tag `v2026.11.28-quickstart`）。
+**回滚**：`git revert -m 1 <merge-commit>`；本地另留保护分支 `backup/20261128-pre-organize`。
+
+---
+
+## 2026-11-27 · 等级 coin「隐私政策未同意」独立失败码 + 无二次计时邀请落地页提前收敛
+
+**触发 / 现象**：批次 `daily_20261127_080804_287a2c36`（08:08–10:38）5 成功 / 2 失败。①每日等级广告 `gui_DailyLevelAdFlow_20261127_103335`（10:33:35→10:37:46，exit=2）判 `LEVEL_REWARD_NOT_CONFIRMED`；记录 `configs/runtime/records/DailyLevelAdFlow_20261127_103746.json` 与截图 `screenshots/level_20261127_103337_coin_LEVEL_REWARD_NOT_CONFIRMED.png` 都停在「等级福利」页，coin 行下方印着「看小视频领奖，请同意广告推荐隐私政策」，赠币/听书券/漫画券各行仍是「领取」。②每日广告 `gui_DailyAdFlow_20261127_094757`（09:47:57→10:32:58，exit=11 独立超时，跑满 45 分钟被包装器停进程）：`runtime/logs/daily/ads_daily.log` 29 次调用逐轮相同——点「立即观看」后焦点是 `com.qq.reader.activity.WebBrowserForFullScreenContents`（不是 `com.qq.e.tg.ADActivity`），点「立即参与」落到「得10天 再得10天 / 第1位 / 300天会员 / 邀朋友,最高得 / 好友需为QQ阅读新用户」这页，二次计时从未启动，等 40 秒回容器，礼物 (0,12)→(0,12)、赠币 90→90。
+**根因**：① 等级页对「点完广告位、等满 15 秒仍未拉起」只会回一句 `等级广告未拉起`，外层按「已回等级页 → 换下一条」处理，12 次尝试全撞同一前置条件；同意隐私政策属平台合规动作、脚本不能代点，所以这类轮次本质不可能完成。② 邀请类落地页既没有计时行也没有单页浏览标记，旧记账链拿不到创意签名（每轮 `素材记账：none（no_creative_signature）strikes=0 skip=False`），既不记 strike 也不进当日跳过名单，于是同一条素材无限空转。
+**修改**：`qqreader/tasks/level_ad.py`（备份 `level_ad.py.bak_20261127`）新增 `CONSENT_NOTICE` / `CONSENT_BLOCKED_REASON` / `consent_in_text()` / `consent_required()`；`watch()` 在既有「`time.monotonic() - started >= 15` 仍未拉起」分支内、仅 `kind == "coin"` 且本帧 OCR 含该提示时返回专用原因；外层失败处理在「换下一条」之前命中该原因即 `return fail("LEVEL_CONSENT_REQUIRED", …)`，不重试、不代点同意。**该提示不能单凭存在判失败**：`tests/fixtures/level_20261110_log_ocr.json` 的正常帧同样印着它而广告真播过，所以判定必须挂在等满 15 秒之后。`scripts/mvp_ad_flow.py`（备份 `mvp_ad_flow.py.bak_20261127`）新增 `NO_TIMED_INVITE_MARKERS` / `NO_TIMED_INVITE_MIN_MARKERS=2` / `VERDICT_NO_TIMED_CREATIVE="AD_INVENTORY_UNAVAILABLE"` / `invite_landing_page()`（先排除带福利页特征的帧，因为福利容器页自己也写着「邀好友助力」，再要求同屏 ≥2 条邀请类文案）；`--mode browse` 的「计时未启动」分支在等 40 秒之前：命中就按与单页浏览型**同一套** `creative_signature` + 同一份当日跳过名单记签名（签名取补点前那一帧 `rows_landing`，补点会弹隐私政策弹窗），签名已在名单里则 `shot` + `close_skipped_creative` + `break` 当场收敛；finalize 之后新增 `VERDICT: FAIL AD_INVENTORY_UNAVAILABLE`，返回码仍为 4。PASS 判据（`settlement_verdict`、`gift_up/coin_up`）一字未改，这类落地页不计入礼物。
+**测试**：新增 `tests/test_level_consent_1127.py`（6 项）与 `tests/test_ad_no_timed_creative_1127.py`（9 项），夹具 `tests/fixtures/level_consent_20261127.json`（今天失败记录的 44 个真机 OCR 框，逐字照抄）。覆盖：真机失败帧认出提示、去掉该行不认、11-10 正常帧也有该行（故不能单凭它判）、点一次「立即领取」后即判 `LEVEL_CONSENT_REQUIRED`（点击序列精确为 (125,232) 进等级页 + (619,735) 广告位，无第三次）、源码顺序守卫（识别必须在 15 秒等待之后、必须早于「换下一条」）、邀请落地页识别与福利容器页/普通视频广告负例、签名对天数名次抖动稳定、两次干净 strike 后进名单且第三次收敛、账户增长仍能洗白、关页链路不干净时不记 strike、收敛判定早于 40 秒等待、该分支不置 `granted` 且 verdict 分支在 PASS 之后返回 4。`py_compile` 两个改动文件 exit=0；全量 `pytest tests -q`：改动前 23 失败、改动后 23 失败，失败集合逐条相同、**新增失败 0**（`runtime/logs/omb_1127/reports/compare.txt`）。
+**实机 probe**（独立目录 `runtime/logs/adflow_probe_1127`，未点任何广告、未启动批次、未重启模拟器）：① 只读实机帧未取到——Maa 控制器连接失败 4000（重试 3 次），按限制不动模拟器，如实记未取；② 用今天 29 轮「二次计时未启动」的实机 OCR 原文重放新逻辑：29/29 认成邀请类落地页，签名在 9–29 轮连续 21 轮完全一致（全程 3 个签名，其中两个重复出现），第 3 轮起即进跳过名单 → 当场收敛并输出 `AD_INVENTORY_UNAVAILABLE`；③ 真实额度目录 `runtime/logs/adflow` 618 个文件（含 close_ladder / deadpage 令牌与两份台账）probe 前后 sha1 逐字节一致，probe 记账全部落在 `adflow_probe_1127/creative_skip_probe/`。
+**未覆盖 / 遗留**：等级 coin 的「前置未满足」只在单元测试里跑到（实机要真点广告位，本轮明确禁止刷广告）；11-26 那条 `LEVEL_PAGE_NOT_CONFIRMED` 是「等级页本身没认出来」的另一种根因，本次未改；邀请类落地页的收敛在实机只做了 OCR 原文重放，待下一次真实批次的 `ads_daily.log` 确认「素材记账 strike/skip + AD_INVENTORY_UNAVAILABLE」真的出现。
+**分支 / 提交**：沿用 `codex/daily-ad-retention-20261120` 现有脏工作区，未提交、未推送、未合并（工作区含他人未提交改动）。
+**回滚**：用 `qqreader/tasks/level_ad.py.bak_20261127` 与 `scripts/mvp_ad_flow.py.bak_20261127` 覆盖回去，删除 `tests/test_level_consent_1127.py`、`tests/test_ad_no_timed_creative_1127.py`、`tests/fixtures/level_consent_20261127.json`；`runtime/logs/omb_1127/`、`runtime/logs/adflow_probe_1127/` 可整体删除，不影响真实令牌。
+
+---
+
+## 2026-11-25 · 广告关页 X 只探 2 次 + 左上 < 同级重试 + 额度改为每次运行独立＋每日上限
+
+**触发 / 现象**：11-23/11-24/11-25 连续 3 天同一根因。11-25 09:47 那次 DailyAdFlow 跑了 6 次关页阶梯 3 成 3 败，10:02 前就把 close_ladder 6/6、deadpage 3/3（按「日期+设备」整批记账）烧光；10:32/10:48/10:59/11:10 重跑全部 denied、attempts=0，一次没试就 FAIL（close_ladder_ledger.jsonl / bounded_restart_ledger.jsonl 原文）。每轮还先白点 8 次右上 X（素材自画假按钮，11-24 实测），约 32 秒。
+**根因**：① 额度口径整天共享，一次运行烧光后当天全废；② 左上 `<` 第一次点击会被页面吃掉、第二次才关（11:29/11:31 实机两轮：uiautomator 定位的同一控件 [27,45][75,93] 第 1 次点后 Activity 不变，第 2 次点即回 WebBrowserForFullScreenContents）。旧阶梯①只在 OCR 读成「<」时才有第二个点位，读成「く」时只点 (30,53) 一次 → 正好约五成成功。
+**修改**（scripts/mvp_ad_flow.py，备份 mvp_ad_flow.py.bak_20261125_111057）：新增 MAX_X_CLICKS=2，close_ad 点满 2 次 X 即进阶梯，日志/台账写 X轮数；close_ladder 重写阶梯①②：每次点击前重新定位（新增 uia_left_close_nodes/parse_uia_left_close_nodes 用 uiautomator dump 的 clickable bounds 优先，OCR 补充，固定点兜底，find_back_button 补认「く」），新增 _ladder_try 点后 0.6s 读 Activity 再 OCR 复核，同级 2 次都失败才降级 BACK（同样 2 次）再 HOME+am start，台账 steps 逐次记 activity 前后对照与失败原因；新增 RunDailyBudget：close_ladder 每次运行 3 次＋每日 12 次、deadpage 每次运行 2 次＋每日 6 次，O_CREAT|O_EXCL 令牌，11-25 之前的旧批键令牌计入当日上限；被拒时台账写 budget_scope=run/daily、attempted=false、status「当天额度已耗尽，需人工重置」，exit=23 保留；residue 不动；_main 新增 --ledger-dir（默认 LOG_DIR）与 --run-id。PASS 判据未改。
+**测试**：新增 tests/test_ad_quota_ladder_20261125.py（19 项，pytest/unittest 两头可跑）。按新契约改 2 处既有断言（备份 .bak_20261125）：test_ad_bounded_restart_20261123.py 的点击次数 9/2→5/3，test_ad_single_page_ladder_20261124b.py 的「OCR 点位不许点」→「先 OCR 点、同级换固定点」。全量 pytest 改前 783 项 22 失败、改后 802 项 22 失败，失败集合相同、新增失败 0（runtime/logs/adflow/fix_20261125/pytest_compare.txt）。
+**实机**：MuMu 实例 4（原为关机，用 MuMuManager control -v 4 launch 拉起），--ledger-dir runtime/logs/adflow/probe_20261125，2 轮真广告即停：r1 礼物 3/12→4/12、赠币 120→130（关页后弹安全验证，求解 1 轮 SOLVED）；r2 礼物 4/12→5/12、赠币 130→130（该格奖品为卡牌券）。两轮都是阶梯①第 2 次点击关页，X 阶段 8 秒（原 32 秒）。真实令牌目录前后一致。
+**未覆盖**：BACK / HOME 级、deadpage 重启、每日上限拒绝只由单元测试覆盖；GameFlow 06:00 批次未实跑新代码。
+**分支 / 提交**：codex/daily-ad-retention-20261120 工作区，未提交（mvp_ad_flow.py 仍是未跟踪文件且含 11-20 起他人未提交改动，单独提交会混入无关内容），未推送、未合并。
+**回滚**：用 scripts/mvp_ad_flow.py.bak_20261125_111057 覆盖回去，删除 tests/test_ad_quota_ladder_20261125.py，两份测试用 .bak_20261125 还原；probe_20261125 目录可整体删除，不影响真实令牌。
+
+---
+
+## 2026-11-22 · 工单C独立venv与专用CLI实跑取证
+
+**触发 / 根因**：用户选择独立venv，禁止向uv共享基座装包；此前缺OpenCV/numpy导致专用CLI未实际滑动。今日旧单又引入重复inline求解路径，按C单恢复原专用CLI。
+**环境 / 配置**：uv命令不存在，使用基座-m venv重建工程.venv，include-system-site-packages=false；仅在venv安装opencv-python-headless 5.1.0.95/numpy 2.5.5，import回读5.1.0 2.5.5。pip本地缓存临时文件卡住，使用本次--no-cache-dir完成安装，未换源/代理或升级pip。基座包清单前后不变。configs/qqreader.local.json仅machine.python_executable指向E:/MaaQQReader/.venv/Scripts/python.exe。
+**代码**：mvp_ad_flow.py删除resolve_captcha与_round重复实现，步骤7/残留验证码只调用live_captcha_auto.py子进程（6轮/settle2.5），日志唯一CAPTCHA_PATH；CLI返回0仍需新帧非空OCR确认消失。live_captcha_auto.py仅补独立截图目录和OCR/轨迹坐标日志，不改检测算法。defaults.py的非manual守卫保留。新venv无权写旧D:/GameFlow/logs，两段mvp日志迁到工程runtime/logs，不改系统权限；实跑新退出弹窗“现在离开没有奖励哦/坚持退出”按真实OCR补识别，恢复上午browse/35秒入口，撤销今天临时video模式。非重试21/130与12/12要求不变。
+**验证**：venv compileall=0，49项定向回归0失败，专用CLI6项及新真实弹窗先红后绿。首两次实跑分别PermissionError退出1、残留广告入口失败退出1，全部留档未改判。第三次19:31:07启动，19:32:38第一轮实测233px，从(168,819)到(401,821)，验证码消失，礼物0/12→1/12、赠币90→100；继续等待完整12/12，不能将中间结果当完成。完整证据/时间见D:/GameFlow/logs/codex_report_20261122.md。
+**范围**：只启动MuMu4，启动前0—5及雷电全部关闭；未关其它实例或停其它任务。AUTO-MAS emulators.yaml及两个保护脚本哈希不变；没有改MaiBot/AstrBot配置/数据。
+**分支 / 提交**：codex/daily-ad-retention-20261120，未提交/推送/合并，保留既有脏工作区。
+**回滚**：按报告恢复QQ解释器字段和本次脚本差异；独立venv无使用进程时可移除重建，不能卸载或更改共享基座包。
+
+---
+
+## 2026-11-22 · 更正验证码约束并接回专用滑块求解
+
+**触发 / 根因**：用户及 CODEX_TASK_20261122_CAPTCHA_FIX.md 明确作废当天旧单的禁止自动滑块约束。默认任务装配仍报“自动求解器尚未实现”，广告实际OCR咽喉则直接阻塞，现有专用求解器没有接上。
+**修改**：configs/qqreader.local.json仅 captcha.solver manual→slide；qqreader/tasks/defaults.py提前构造recognizer/recovery，非manual且无注入guard时调用现有build_default_captcha_guard，使用广告契约captcha_condition及配置max_attempts，manual和注入guard保留。scripts/mvp_ad_flow.py所有验证码分支共用resolve_captcha，复用slide.detect_slide和live_sendevent拟人轨迹/现有device_scale；每轮新帧重检测，最多配置轮数，滑后2.5秒新帧OCR复查，空OCR不当通过；异常或耗尽存帧返回21。保留禁止36次快重试、非重试退出码21/130和12/12业务验收；求解失败后的人工兜底与现场保留继续有效。
+**验证**：配置解释器compileall退出0，imports OK；新增10项接线回归与相关合计49项定向回归全通过。覆盖真实验证码OCR文本、求解后重新观测、两轮不同帧检测/坐标换算、异常exit21、manual、guard构造/注入、广告关闭/福利页共同入口。原“必须报未实现”断言改为构造VerifyingCaptchaGuard；该pytest模块因缺pytest未执行，同功能有新增unittest覆盖。实际解释器缺pytest、cv2、numpy，未安装依赖，不能宣称滑块在当前环境可运行成功。
+**实机 / 未覆盖**：实机未跑：模拟器时段由 AUTO-MAS 排。本轮不启动、不关闭模拟器，不停其它任务，不触碰AUTO-MAS配置；未验证真实轨迹接受率、滑块消失、广告结算/12/12。
+**分支 / 提交**：codex/daily-ad-retention-20261120，保留已有脏工作区；未提交、未推送、未合并。
+**回滚**：仅撤销本条三处接线及对应回归/文档差异，保留其他既有修改；manual为可选配置，不再声称用户禁止自动滑块。
+
+---
+
+## 2026-11-22 · 广告验证码立即停机并阻止快速入口重试
+
+> 历史记录：其中“禁止自动滑块、必须manual”的旧约束已被当日19:00更正派单作废，以顶部接线修复为准；仅保留解不掉时21及不快速重试的兜底。
+
+**触发 / 根因**：GameFlow1547广告第一轮基线已解析(0,12)且启动视频; 创意落地网页失败, 返回后出现验证码。旧子流程硬编码调用自动滑块求解器, 验证码返回3又被每日编排连续重试36次, 均未再进入视频且无结束计数。
+**修改**：scripts/mvp_ad_flow.py在每次OCR识别验证码后立即保存当帧并抛阻塞, 主入口返回21; 删除自动滑块调用, 同时拦住任何--allow-restart路径。scripts/mvp_daily.py原样传播验证码并停掉后续段, 入口/设备返回2或3时停止本轮而非快速重试; 日常广告使用既有video模式, 减少第三方创意页跳转, 保留35秒等待与当前福利页12/12验收。本机configs/qqreader.local.json验证码策略设为manual。
+**GUI/清理**：qqreader/gui/app.py在BLOCKED_BY_CAPTCHA时保留模拟器现场, 禁止结束清理关机; 其他状态维持原清理。GameFlow外层关机仅成功后执行, 避免验证码时强制关机。
+**验证**：真实0/12文本解析用例原码已通过, 三条阻塞/重试缺陷先失败后修复; 实际运行解释器32项定向回归通过, 包括验证码现场保留与正常清理回归。pytest未安装, 未安装依赖, 未宣称全量通过。今日实跑结果待报告追加。
+**未覆盖**：视频广告、满额及人工验证码交接待今日实跑; 不把验证码背景数字或历史凭据当成功。
+**分支 / 提交**：保留现有未提交改动; 本条未提交、未推送、未合并。
+**回滚**：仅撤销本条两个广告脚本及新增回归/夹具; 本机manual策略为用户硬约束, 不能自动恢复slide。
+
+---
+
+
+## 2026-11-21 · 等级广告失败留证与每日退出清理
+
+**触发与根因**　AUTO-MAS 调用 GameFlow 单项实机运行 1529、1530 时，等级页未确认就终止，任务记录也没有截图或 OCR。旧代码只用一次 OCR 判断等级页是否已加载。复测 1531 进入积分广告后，又发现拼多多抽奖页上的「恭喜获得」促销文案会挡住第三方落地页识别。
+
+**修改**　`level_ad.py` 对未确认的等级页做短时复查，确认拼多多抽奖层后沿用已有的定时返回路径；失败记录包含具体阶段、分项、截图和 OCR。赠币在返回等级页核对后才写新凭据，积分继续要求对应任务行确认完成。`scripts/run_task.py` 把分项失败原因写入记录并回传 GUI 串行记录。
+
+**清理**　`qqreader/gui/app.py` 关闭窗口时先等待本次任务退出，再核对配置的 MuMu 实例；清理未确认记为 `MUMU_SHUTDOWN_UNCONFIRMED` 并阻止成功退出。`emulator_cleanup.py` 先确认 Android 和虚拟机已停，再按 MuMu 安装路径、实例参数、启动时间核对本次遗留的设备进程。
+
+**独立入口**　`启动QQReaderGUI.cmd` 为直接运行补上默认本机配置，移除 GameFlow 解释器回退。无人值守时由 GUI 接管模拟器启停，配置错误时记录 `CONFIG_NOT_LOADED` 并退出。本机配置改用已安装、支持 Tk 的独立 CPython。
+
+**验证**　GameFlow 1531 复测保存了广告超时现场，1532 实机确认积分到账后成功。随后直接启动每日脚本退出码 0，六项均由当日凭据确认；直跑等级任务重新截图确认积分行完成，赠币使用当天凭据，退出码 0。配置缺失负例退出码 2，模拟器保持关闭。定向 78 项通过；独立解释器的全量简易执行器 336 通过、31 失败，部分测试依赖未安装的 pytest/PIL 或 pytest 夹具。拼多多新分支有真实 OCR 回放，1532 实机抽到的是天猫广告。先前提权运行留下的实例 4 旧辅助进程未能用普通权限停止。
+
+**分支与回滚**　`codex/daily-ad-retention-20261120`。仅撤回本条涉及的入口复查、抽奖层识别、失败记录、清理退出、独立启动器和对应测试。需要回滚本机解释器时，恢复 `configs/qqreader.local.json` 的原 `machine.python_executable`。
+
+## 2026-11-21 · 每日广告跨午夜按福利页满额验收
+
+**触发与根因**　GameFlow 补跑中，福利页礼物计数从 7/12 在午夜归零。旧汇总把清零前后的「新增」相加，可能在当前计数低于上限时误报成功。
+
+**修改**　`scripts/mvp_daily.py::step_ads` 的满额模式要求当前子流程返回可解析的福利页结束计数，且等于卡片上限。`scripts/mvp_ad_flow.py` 在实际识别到已满时直接退出，旧日志与本次不可读的计数均无法通过验收。指定新增数量的试跑模式沿用原判据。
+
+**福利页前置恢复**　实机重开后出现可取消的版本安装提示及其下方的会员海报。`mvp_ad_flow.py::goto_welfare` 复用现有弹窗分类，安装提示只点「取消」。海报使用限定区域 OCR 找到居中的关闭按钮，然后重新截图确认。
+
+**验证**　38 项定向测试通过，含实机计数序列的跨午夜回放、历史满额且当前不可读的负例，以及两个福利入口弹窗的真实 OCR 回放。GameFlow run 1501 实机取消安装提示并关闭会员海报，福利页从 1/12 到 12/12。GUI 记录 `daily_20261121_002406_0679e89a` 为 SUCCEEDED，GameFlow 正常结束并关闭 MuMu 4。
+
+**分支与回滚**　`codex/daily-ad-retention-20261120`。撤销满额模式的读数要求、`--stop-at-quota`、新识别的福利入口弹窗与相应测试。
+
+## 2026-11-20 · 每日广告识别淘宝挽留弹窗
+
+**触发与根因**　GameFlow 第二轮广告到 4/12 后，淘宝广告停在「确定要退出吗／坚持退出」。原脚本未识别这组文案，反复返回后仍把弹窗当成福利页尝试读取。背景的「恭喜获得限时奖励」属于广告素材。
+
+**修改**　`scripts/mvp_ad_flow.py` 在启用自动关闭时识别并点击「坚持退出」，优先处理可见弹窗再判断 Activity。回到福利页后才继续读取计数。限时奖励广告文案从奖励识别中排除。
+
+**验证**　11 月 20 日现场截图离线 OCR 及 34 项定向回归通过。晚间实机从 4/12 继续涨数，退出确认后返回福利页。新版满额验收结果见 11 月 21 日条目。
+
+**分支与回滚**　`codex/daily-ad-retention-20261120`。撤销本条、`mvp_ad_flow.py` 的退出与奖励识别增量，以及对应的截图 OCR 夹具和测试。
+
+## 2026-11-10 · 等级 points 广告「没有页头 X/返回」的第三方落地页退出修复
+
+**触发 / 现象**：登录墙修复后的复测两轮（run 1270 `runtime/logs/gui_output_124372.log`、run 1271 `runtime/logs/gui_output_122044.log`）都没打到登录页，points「看小视频 +5 积分」仍失败于「等级广告单条等待超时」。run 1270 点击「我要加速」后落到天猫商品落地页：observe 只 OCR 到「天猫/旗舰店/商品名」，超时帧含右上「反馈」(651,53) 与底部「打开淘宝App」(276,1132)，页头没有可识别的 X/返回。run 1271 落到淘宝 App 详情页：OCR 有「应用名：淘宝」「打开淘宝」(285,842)「下载淘宝」(289,965)「反馈」(651,53) 及被 OCR 成 `BüY` 的装饰块，同样没有页头退出，也无登录字段。两轮「我要加速」之后日志里没有任何返回键或 `start_app`。
+**根因**：能退出的落地页判据都要求页头有可点退出控件——`generic_thirdparty_landing` 要「反馈」+`webview_landing_close` 找到 X/`く`，`jd_accel_webview` 要「特价…价格」+反馈，`webview_browse_landing` 要微信/浏览奖励文案，上一轮的 `thirdparty_login_wall` 只认登录字段；这两页只有「反馈」而无页头退出，四条判据全不命中，`unknown` 分支按「状态不明只观察」空转到 180 秒。缺的不是 X，而是「没有 X 也要退」的策略。
+**修改**：`qqreader/tasks/level_ad.py` 新增 `LANDING_OCR_MARKERS`（反馈/打开淘宝/下载淘宝/天猫/应用名：淘宝/淘宝）与 `AD_BODY_MARKERS`（我要加速/去浏览/免看此广告/去体验/跳过/上滑或点击/点击允许打开微信/查看内容，获取奖励/请勿中断浏览/恭喜获得/奖励已领取）；新增 `foreign_foreground_app`（前台包名不是 `com.qq.reader`（含 `:xxx` 子进程）→ 第三方 App，包名取自既有 `PageObservation.current_app`/`ForegroundAppProbe`，不新增 adb 调用与坐标）、`thirdparty_exit_ready`（所有第三方页共用 15s+4s 门槛）、`unknown_thirdparty_landing`（包名优先、OCR 回退，先排除等级页与广告页/领奖页，只返回布尔、不产生点击坐标）；`login_wall_exit_ready` 改为委派 `thirdparty_exit_ready`，两份阈值合一；`watch()` 取 `observation.current_app`，在 `ad_login_landing_back` 之后新增分支：已点「我要加速」且判定为未知第三方页时，未满 19 秒只 `sleep(2)` 观察不交互，满后 `client.click_key(4)` 最多 2 次（间隔 1.5s）→ 仍不回来才 `client.start_app(package)` 切回 QQ阅读 → 仍不离开则报「未知第三方落地页两次返回并切前台后仍未回到等级页, 保留现场」由外层换下一条（`for attempt in range(12)` 与 `level_row_done` 成功门槛均未改）；挽留弹窗仍由既有 `retention_exit_button` 先点「坚持退出」。「打开淘宝/打开淘宝App/下载淘宝/输入框/获取验证码/账号密码登录/登录按钮/`BüY`」全程不作为点击目标。
+**验证**：新增 `tests/test_qqr_level_ad_landing_20261110.py`（16 项）与夹具 `tests/fixtures/level_landing_20261110_runs.json`（两帧 77/15 个框，文本与坐标逐字取自两轮日志的「未完成页面」行即 `read()` 真实输出）；覆盖两轮落地页识别、包名优先、广告页/领奖页/等级页负例、未满 19 秒零交互、满后两次返回间隔 1.5s 再 `start_app`、放弃分支、全程不点打开/下载/登录控件、登录墙 16 项与有页头 X 的两份既有落地页回归、挽留弹窗仍走既有分支。全量 `D:\py\python.exe dev\run_tests_no_pytest.py tests/test_*.py`：48 文件 332 项，301 通过 / 31 失败，失败项与基线（47 文件 316 项 285 通过 / 31 失败）逐条一致，无新增失败；等级广告相关 11 文件 114 项中仅既有 4 项失败（`test_daily_20261110::WindowHandleTests` 缺 PIL + `test_extra_tasks_20261029` 3 项）。未启动模拟器/GUI，未重启 GameFlow 后台，未 POST `/api/run`，未实盘复测。
+**未覆盖 / 遗留**：实盘两轮的 `current_app` 都是 `app=None`，包名优先分支仅由单测覆盖；返回 2 次是否足够退出天猫/淘宝详情页、回等级页后积分是否到账，待下一次真实批次确认；若第三方页在 QQ阅读自有 WebView 内渲染（包名仍为 `com.qq.reader`），只能靠 OCR 回退；两次返回 + 一次切前台仍不离开时保留现场判失败，不扩大动作集。
+**分支 / 回滚**：沿用原工作区（`codex/qq-reader-failures-20261030`），未提交/推送；回滚仅撤销 `LANDING_OCR_MARKERS`、`AD_BODY_MARKERS`、`foreign_foreground_app`、`thirdparty_exit_ready`、`unknown_thirdparty_landing`、`login_wall_exit_ready` 的委派、`watch()` 的未知落地页分支及其三个状态变量，以及新测试文件与夹具。
+
+---
+
+## 2026-11-10 · 等级 points 广告第三方登录页按落地页退出修复
+
+**触发 / 现象**：今日实盘 run 1269（已取消）DailyLevelAdFlow 中 coin 因今日已有成功凭据跳过；points「看小视频 +5 积分」识别到 15 秒浏览广告并点击「我要加速」后，observe 3 起立刻停在淘宝登录页，此后 observe 3..51 OCR 恒定：`+86请输入手机号` / `获取验证码` / `账号密码登录` / `请重新登录` 及协议文案「已阅读并同意以下协议《淘宝平台服务协议》…」。「我要加速」之后日志里没有任何点 X、返回、`click_key(4)`、`webview_landing_close` 或「坚持退出」，run 在登录页被取消，积分未完成。
+**根因**：`qqreader/tasks/level_ad.py` 的落地页判据都要求特定文案——`jd_accel_webview` 要「特价…价格」+反馈、`webview_browse_landing` 要微信/浏览奖励文案、`generic_thirdparty_landing` 要「反馈」+顶栏 X/`く`；登录页三样都没有，页面停在 UNKNOWN 空转到超时。
+**修改**：`qqreader/tasks/level_ad.py` 新增 `LOGIN_WALL_MARKERS`（请输入手机号/获取验证码/账号密码登录/请重新登录）、`_flatten`（拼接去空白，容忍截断与换行）、`thirdparty_login_wall`（只识别、不产生点击坐标，并先排除等级页自身）、`LOGIN_WALL_BROWSE_SECONDS=15` + `LOGIN_WALL_MARGIN_SECONDS=4` 与 `login_wall_exit_ready`（从点「我要加速」起算满 15s+4s 才准退出）；`generic_thirdparty_landing` 在广告页本体排除之后先接受登录页；`watch()` 在「跳过」与「jd/generic 落地页」分支之前新增登录页分支：未满浏览时间只 `clock.sleep(2)` 观察、不点击不输入，满时只点页头 X 或 `client.click_key(4)`（返回键），两次退不出才 `client.start_app(package)`（等价 `am start`）切回 QQ阅读，四次仍失败则报「未输入任何登录信息」返回失败。挽留弹窗仍由既有 `retention_exit_button` 先点「坚持退出」，不点「打开淘宝/下载淘宝」。积分成功门槛 `level_row_done`、coin 凭据与赠币逻辑未改。
+**验证**：新增 `tests/test_qqr_level_ad_login_wall_20261110.py`（16 项，含 run 1269 逐字 OCR 夹具、截断/换行变体、`watch()` 隔离回放：未满 15s+余量零交互、回放「我要加速→登录页→返回键」、X 优先、StartApp 分支、禁止点登录控件断言、京东/淘宝通用落地页回归）与夹具 `tests/fixtures/level_login_wall_20261110.json`。全量命令 `D:\py\python.exe dev\run_tests_no_pytest.py tests/test_*.py`：47 文件 316 项，285 通过 / 31 失败，失败项与改动前基线完全一致（基线 46 文件 300 项 269 通过 / 31 失败），无新增失败；等级广告相关 10 文件 98 项中仅 `test_daily_20261110::WindowHandleTests`（D:\py 缺 PIL）与 `test_extra_tasks_20261029` 3 项为既有失败。未启动模拟器、GUI、GameFlow 后台，未 POST `/api/run`，未做实盘复测。
+**未覆盖 / 遗留**：run 1269 在登录页被取消，watch() 未落盘失败帧，夹具坐标是 720×1280 代表性布局（文本为真实 OCR）；登录页实机「返回后是否立刻计分」待下一次真实批次确认；`am start` 切前台分支仅由桩测试覆盖。
+**分支 / 回滚**：沿用原工作区（`codex/qq-reader-failures-20261030`），未提交/推送；回滚仅撤销上述 `LOGIN_WALL_*`、`_flatten`、`thirdparty_login_wall`、`login_wall_exit_ready`、`generic_thirdparty_landing` 与 `watch()` 的登录页分支、新测试文件与夹具。
+
+---
+
+## 2026-11-10 · 等级 points 第三方落地页通用退出修复
+
+**触发 / 现象**：今日 GameFlow 两轮 points「看小视频 +5 积分」都停在第三方落地页空转到 180 秒超时：run 1258 京东稀疏白页（顶栏 X/反馈 + 标题「上次看到没买到，这次真」，正文近全白），run 1259 淘宝页（顶栏 X/反馈 + 正文大按钮「打开淘宝」「下载淘宝」）。
+**根因**：`level_ad.py` 落地页识别写死京东/淘宝/微信具体文案——`jd_accel_webview` 只认「特价…价格」、`webview_browse_landing` 只认微信/浏览奖励文案，两页都不命中 → UNKNOWN 原地空转。
+**修改**：`qqreader/tasks/level_ad.py` 新增 `generic_thirdparty_landing`（顶栏 X/< + 反馈 + 「打开/下载」引导或正文无 OCR 的稀疏白页，不写死平台名，先排除「我要加速/去浏览」的广告页本体），并在 `watch()` 里与 `jd_accel_webview(fresh)` 并列（`jd_accel_webview(fresh) or generic_thirdparty_landing(fresh)`）；退出动作沿用 `webview_landing_close`（只点页头 X/返回，退不出才 `client.click_key(4)`），绝不点打开/下载按钮。points 成功门槛、挽留弹窗「坚持退出」、阅读判定与赠币逻辑均未改。
+**验证**：新增 `tests/test_qqr_level_ad_thirdparty_landing_20261110.py`（14 项，含两张失败截图真实 OCR 夹具与 watch() 隔离回放：两页均识别为真、close 返回顶栏 X、不返回打开/下载坐标、watch() 点 X 退出而非空转、points 未完成仍判失败）；等级广告相关回归 6 文件 53 项全过（retention 9 + thirdparty_20261107 9 + manual_chain_20261108 8 + load_failed_20261108 8 + runtime_overrides 5 + 新 14），`test_daily_20261110.py` 的 LevelAdReplay/Reading 11 项通过。未启动模拟器/QQ 客户端/真实广告。
+**未覆盖 / 遗留**：两页的实机「点 X 后是否立即领到积分」待下次真实批次确认；本机无 pytest，用 `dev/run_tests_no_pytest.py`（D:\py\python.exe）执行；`test_daily_20261110.py::WindowHandleTests` 因 D:\py 缺 PIL 报 ModuleNotFoundError（与本次改动无关，属环境限制）。
+**分支 / 回滚**：沿用原工作区，未提交/推送；回滚仅撤销 `generic_thirdparty_landing`、`watch()` 该分支接入、新测试文件与夹具，不影响其他改动。
+
+---
+
+## 2026-11-10 · 阅读完成误报与等级广告提前退出修复
+
+**触发 / 现象**：定时两轮四次35分钟阅读都完成，但阅读卡已显示“今日任务已完成”仍exit=2；等级广告秒退微信浏览页、挽留弹窗被重复点跳过，coin/points未完成。
+**根因 / 修改**：`reading_reward.py` 在阅读卡内接受完整完成文案，隔离其他任务卡；`run_task.py` 在正文计时成功且奖励确认后保存同日35分钟凭据，后续重复项直接复用；`daily_plan.py` 校验分钟数、奖励完成及截图证据，试跑/失败不能免跑。`win_capture.py` 为HWND相关API声明64位参数类型。`level_ad.py` 将坚持退出置于跳过之前、按浏览N秒等待后关闭、不在倒计时中抢跳过；赠币和积分各最多12条并保留原独立超时，积分仍必做，验证码未解不写coin成功。外部应用可选告警规则未改变。
+**验证**：11-10真实截图Windows OCR、真实广告OCR序列和隔离设备测试；完整命令、最终测试数量见 `D:\GameFlow\docs\repair_20261110.md`。未启动GUI、模拟器或每日流程。
+**未覆盖 / 遗留**：未知广告素材和实际奖励到账待下一次真实批次确认，未修改今日历史失败记录。
+**分支 / 回滚**：保留原分支及全部既有工作区改动，未提交/推送；回退仅限本条增量，不撤销其他改动或删除凭据。
+
+---
+
+## 2026-11-09 · 当日完成证据合并与等级广告误报修复
+
+**触发 / 根因**：GameFlow 定时两轮中, coin 已出现“恭喜获得奖励”并移除任务行, 但最后一次广告返回后仅检查行完成标志; points 进入运营商认证页无人退出; 12/12 广告因连续3次不涨过早停止。GUI 最终状态没有合并其他轮次的当日成功凭据。
+**修改**：`tasks/level_ad.py` 增加 coin 奖励凭据、返回页确认、coin/points 分项凭据、运营商广告35秒后关闭/返回及积分最多8次尝试; 不提交手机号。`daily_plan.py` 合并当日证据并校验阅读重复次数, 外部应用按 `docs/tasks.md` 作为可选 warning, 等级 coin 和 points 仍均要求完成。`workflow.py` 保留原始失败步骤另写 assessment; GUI 与 CLI 最终裁决同步。`run_task.py` 跳过当天已有成功凭据的广告; `mvp_daily.py` 移除连续3次不涨的退出条件, 受36轮及原独立超时限制; `mvp_ad_flow.py` 不将认证页提交按钮当创意入口, 浏览后仅退出。
+**验证**：7个指定测试文件55项通过, 包括11-09真实OCR、3次不涨后到12/12、持续不涨仍失败、阅读失败、跨业务日隔离、GUI最终退出码; GameFlow侧另验证0/1退出码对应success/failed。语法检查见 GameFlow 本次修复报告。
+**未覆盖 / 遗留**：按用户要求未运行游戏/模拟器/每日任务; 新广告页与新完成判定待真实批次确认, 积分不因coin完成而伪装成功。
+**分支**：沿用原工作区, 无提交/推送/切换分支; 所有既有改动保留。
+**回滚**：仅撤销本条所列增量, 不撤销其他已有未提交改动, 不删除历史记录。
+
+---
+
+## 2026-11-08 · 等级广告正常领奖链修正与外部应用白名单收缩
+
+**触发 / 现象**：今日GameFlow两轮qq_reader_trial均失败于DailyLevelAdFlow（「关闭广告后45秒仍未确认返回奖励页」）；用户同时要求外部应用只打开大众点评，不再打开百度地图。
+**手动模拟实测（MuMu实例4, points行全程走通）**：等级页→点「看小视频」→京东广告页「去浏览15秒/我要加速」→（原地干等22秒页面纹丝不动，「浏览N秒」不是自动倒计时）→点「我要加速」→京东WebView体验页（只剩反馈/</X+商品文案，旧判据全不命中）→停8秒点页头X(130,69)→页头变「奖励已领取|跳过」→点右端跳过(682,27)→回等级页「今日已完成」。若先点跳过会弹「确定要退出吗」放弃奖励。
+**根因**：watch()分支顺序把「跳过」排在「加速」前，第一步就放弃了奖励；「奖励已领取|跳过」页头与京东体验页两帧不在任何判据内，UNKNOWN空转至超时；广告SDK拉不到素材时的灰底白卡弹窗（继续浏览/关闭广告）无出口判据。
+**修改**：`tasks/level_ad.py` — watch()重排为 加速→体验页退出(jd_accel_webview新判据,限3次)→跳过；`experience_skip_button`增认「奖励已领取」页头（旧判据保留为`experience_skip_button_legacy`供回归）；新增`ad_load_failed_close`三要素判据（浏览N秒可获得奖励+关闭广告+继续浏览）点(357,819)退出换下一条；旧browse分支（条件被新分支遮蔽）删除。`tasks/external_app.py` — EXTERNAL_APPS只剩大众点评，EXTERNAL_APP_SKIPS清空，百度专属开屏/加速分支整体删除，RETIRED_APP_NAMES保留旧标题仅用于中转页返回识别；`gui/task_catalog.py`描述同步。
+**验证**：手动走链6帧固化为`tests/fixtures/level_ad_manual_chain_20261108.json`，新增`test_qqr_level_ad_manual_chain_20261108.py`（8项，含源码顺序守卫：加速必须先于跳过）+`test_qqr_level_ad_load_failed_20261108.py`（8项）；存量4个外部应用测试文件改写；10文件74项全过。实机当日两条广告已被手动走链消耗（coin卡移除+points今日已完成），完整流程验证留待明日06:00批次。
+**回滚**：git revert 本提交即可；`runtime/probe_close_ad.py`、`runtime/eval_frame.py`、`runtime/ocr_now.py`为取证脚本，不删。
+
+---
+
+## 2026-11-07 · 等级广告两类第三方落地页退出与点击修正
+
+**触发 / 现象**：今日GameFlow两轮qq_reader_trial均失败于DailyLevelAdFlow：coin轮停在第三方WebView浏览奖励页（「已浏览页面15秒，可获得奖励」「点击允许打开微信」，页头X在(90,53)、返回箭头く在(41,54)）；points轮停在淘宝闪购加速落地页（右上角「去体验15秒可立即领奖|跳过」）。旧逻辑的experience_exit_button要求「我要加速」「免看此广告」等组合词，两类页面均不匹配，UNKNOWN状态观察至超时。
+**根因**：广告SDK落地页形态更新，旧退出判据词表未覆盖；且淘宝页OCR把提示行与「跳过」按钮合并成一框(432,18,276,23)，点框中心落在提示文字上无效，必须点右端(662,18,46,23)的跳过区域。
+**修改**：tasks/level_ad.py新增三个识别helper并接入watch()：`webview_browse_landing`（识别浏览奖励页文字组合）、`webview_landing_close`（优先点页头X、无X才退回返回键，避免误点左侧箭头く）、`experience_skip_button`（从合并OCR框右端精确切出跳过点击区）。各分支带次数上限防死循环。
+**验证**：用今日两轮失败截图的真实OCR框建fixtures（level_thirdparty_landing_20261107.json），新增test_qqr_level_ad_thirdparty_landing_20261107.py 9项通过；存量test_level_ad_runtime_overrides.py 5项通过。机器无pytest，用dev/run_tests_no_pytest.py在项目运行时执行（D:\GameFlow\.venv）。实机验证待跑。
+**未覆盖 / 遗留**：不改变其他未知页面、验证码和成功条件；分支延续codex/qq-reader-failures-20261030，保留既有未提交修改，未提交、未推送、未合并。
+**回滚**：仅撤销本条三个helper、watch()分支接入与对应测试文件/夹具。
+
+---
+
+## 2026-11-05 · 用户确认每日自动化验收成功并在失败后关闭模拟器
+
+**触发 / 现象 / 根因**：用户确认今日运行正常结束且满意，要求原脚本与GameFlow验收成功；旧调度退出码仍为失败，两个入口缺少每日结束统一关机。
+**修改**：`daily_plan.py`识别带证据的`user_confirmation`成功凭据，按业务日跳过已验收任务；`emulator_cleanup.py`定向关闭配置实例并核对退出；`scripts/daily_all.py::main`在finally清理；`gui/app.py`在每日结束和退出时清理。`docs/PROJECT_PLAN.md`记录正式人工验收。GameFlow增加MuMu 4的run_always关机步骤和人工验收成功记录。
+**验证**：原项目24项相关unittest、GameFlow 11项回归通过；包括失败/取消后执行清理、实例隔离、人工验收仅当日生效；不重复运行已由用户验收的每日任务。
+**未覆盖 / 遗留**：新增失败关机分支由单元测试覆盖，未重新制造每日实机失败；实机调用已确认MuMu 4关闭。GameFlow后台重载被系统策略拦截，新配置须后台重启后加载；原脚本下次启动加载新代码。历史失败和原始证据保留。
+**分支**：codex/qq-reader-failures-20261030；保留既有未提交修改，未提交、未推送、未合并。
+**回滚**：仅撤销本条新增清理模块/调用、人工验收读取逻辑、测试及GameFlow末尾QQ清理步骤；验收凭据属于用户确认历史。
+
+---
+
+
+## 2026-11-03 · 等级广告白屏购物落地页关闭并核对任务行
+
+**触发 / 根因**：今日GameFlow 1123等级积分广告停在白屏购物落地页; 已识别页头X、购物标题与反馈, 但UNKNOWN状态持续观察至超时。复核原始PNG确认OCR的0来自状态栏, 不是广告倒计时。
+**修改**：tasks/level_ad.py::blank_shop_ad_close同时要求已知标题、反馈、页头X、正文无OCR且新截图正文99.95%为白色; 单条至少等待35秒、最多关闭2次; 初始残留页另取10秒后的新帧确认。状态栏0不参与判断。关闭后仍以赠币、积分对应行验收。
+**验证**：8项相关unittest通过, 含真实OCR、原始白屏截图（移除状态栏）、真实非白屏广告负例; 正式GUI run1125仅补等级广告, DailyLevelAdFlow_20261103_215818 SUCCESS, 赠币卡移除连续3帧且积分行完成。补跑先清除了旧广告, 新增白屏关闭分支仅由真实截图/OCR回归覆盖。
+**未覆盖 / 遗留**：未再实机触发白屏关闭; 不改变其他未知页面、验证码和成功条件; 保留既有未提交修改。
+**分支**：codex/qq-reader-failures-20261030; 未提交、未推送、未合并。
+**回滚**：仅撤销本条白屏关闭识别函数、调用和对应测试夹具。
+
+---
+
+
+每次修改代码、pipeline 覆盖规则、启动脚本或 GUI 行为，都在本文件**最上方**追加一条记录。维护规则见 `AGENTS.md` 的「CHANGELOG」一节。
+
+条目模板：
+
+```markdown
+
+## 2026-11-02 · GameFlow通过GUI执行今日任务并返回真实结果
+
+**触发**：用户要求QQ阅读使用GUI启动，自动批次保持暂停。
+**根因 / 修改**：原调度调用daily_all.py无窗口；GUI启动器的CMD端口解析未识别MuMu实例4当前16512，仍等旧16513。gui/app.py新增--run-daily与--exit-after-run，显示界面后调用现有一键今日任务；以流水线终态返回成功、错误、取消、验证码退出码，已完成任务仍跳过；启动QQReaderGUI.cmd通过PowerShell解析管理器JSON并保留GUI真实退出码。GameFlow调用正式GUI启动器，验证码和取消禁止自动重试。
+**验证**：6项GUI调度回归通过；正式启动器实机连接16512、boot_completed=1并打开QQReader每日任务控制台。GameFlow相关9项回归通过。未跑完整pytest：现有运行环境无pytest，未安装依赖；未重跑全天六项任务，未实机触发验证码。
+**分支**：codex/qq-reader-failures-20261030；未提交、未推送、未合并，保留既有未提交改动。
+**回滚**：仅撤销本条GUI参数、结果返回、启动器JSON端口读取和对应测试；GameFlow恢复之前CLI入口。
+
+---
+
+---
+
+## 2026-11-01 · 按用户要求暂时跳过外部应用百度地图
+
+**触发**：用户明确要求明日方舟、不思议迷宫先跳过, QQ阅读外部应用百度地图先跳过, 优先修异环。
+**修改**：`external_app.py`新增显式跳过表, 百度地图在识别入口或点击前记录SKIPPED及原因; 大众点评原验收保留, 不伪造百度完成或奖励证据。
+**验证**：17项外部应用相关测试通过, 包括百度跳过且不点击、不打开的回归; 本轮不启动QQ阅读实机流程。
+**分支**：`codex/qq-reader-failures-20261030`, 未提交、推送或合并。
+**回滚**：移除EXTERNAL_APP_SKIPS中的百度地图条目即可恢复运行。
+
+---
+
+## 2026-11-01 · 外部应用识别百度开屏体验弹窗并保留导航失败现场
+
+**触发**：今日GameFlow 1062/1063外部应用失败; 首轮百度地图开屏停在“去浏览15秒免看此广告 / 我要加速”, 重试无法确认奖励页。
+**根因 / 修改**：`external_app.py::external_overlay_close` 仅在真实组合文案和右上角完整“去体验…跳过”同时确认时点击末端跳过, 不点加速或领取; `await_reward` 对无法确认页面最多重新观察导航3次, 每次保存截图和OCR, 验证码和登录页停止。
+**改动文件**：`qqreader/tasks/external_app.py`, `tests/test_external_failures_20261101.py`, 两份11-01真实OCR夹具, 本日志。
+**验证**：34项相关单元测试通过, 语法与diff检查通过; 使用今日失败截图离线OCR, 未重跑已完成五项。
+**未覆盖 / 遗留**：用户安排后续单独重跑; 未实机验证, 未提交、推送或合并。书架截图OCR可定位按钮, 原运行导航未记录中间帧, 不能断言其具体失败原因。
+**分支**：`codex/qq-reader-failures-20261030`。
+**回滚**：仅撤销本条外部应用增量与新测试、夹具; 保留既有未提交改动。
+
+---
+
+## 2026-10-31 · 修复大众点评报错页第二次返回的图形箭头识别
+
+**触发**：正式补跑1045的外部应用任务已从点评报错页返回一次, 随后在QQ客户端下载中心停留至超时。
+**根因 / 修改**：用户已明确要求报错页左上角两次返回即可完成; 第二页的图形返回箭头被OCR遗漏。`external_app.py::external_return_point` 优先用真实识别的页头返回, 否则仅在标题、客户端官方下载中心和立即打开/下载同时确认的已知中转页复用安全页头返回位置。两次返回逐步截图, 不把其他未知页或下载按钮当作返回。
+**验证**：含10-31真实OCR回归在内36项相关测试通过, 语法与diff检查通过; 正式入口仅补跑当日未成功的外部应用, 已完成五项不重跑。实际结果以新流水线为准。
+**未覆盖 / 遗留**：本条写入时实机补跑待结束; 未运行完整pytest, 未提交或推送。
+**分支**：codex/qq-reader-failures-20261030。
+**回滚**：仅撤销external_return_point及其调用和新增测试, 不还原既有修改或改写旧记录。
+
+**最终验收补充（14:11）**：38项相关回归通过。正式补跑1047成功, `DailyExternalAppFlow_20261031_141028`确认大众点评与百度地图同一任务行均为ALREADY_DONE; 当日动态计划六项全部跳过, 无待运行项。最终批次只核对已完成状态, 没有重复打开已完成应用。新增百度地图已知10秒浏览/减20秒广告弹窗页头返回仅由真实OCR回归覆盖, 最终批次未重新触发该广告。大众点评第二次图形返回分支同样以原失败截图回归验证, 不声称最终批次重新执行了两次返回。
+
+---
+
+## 2026-10-31 · 调度端口传递与设备校验失败时停止
+
+**触发**：11:43补跑在设备端口变更后仍使用旧连接, 阅读尚未获得有效时长证据。
+**根因 / 修改**：`scripts/daily_all.py` 接收调度器 `ANDROID_SERIAL` 并传递配置环境给全部子进程; 当前MuMu实例端口无法验证时返回设备错误12, 不再静默退回旧配置。GameFlow本机工作流显式传递独立ADB服务端口5038。保留已有实际端口发现、当日成功项跳过和全部其他修改。
+**改动文件**：`scripts/daily_all.py`, `tests/test_scheduler_device.py`, 本日志; GameFlow本机`config/workflow.json`。
+**验证**：设备绑定、调度传递、每日计划共13项回归通过; 语法检查通过。11:48实测实例4端口16512的boot_completed=1, 正式入口补跑进行中; 实机失败记录仍保留。
+**未覆盖 / 遗留**：完整六项日常需要正式补跑验收; 未推送、未合并。
+**分支**：`codex/qq-reader-failures-20261030`, 未提交。
+**回滚**：仅撤销本条调度器环境继承、设备失败停止及新增测试。
+
+---
+
+## 2026-10-31 · 每日入口向全部子任务绑定 MuMu 实际端口
+
+**触发**：GameFlow 1038/1039 的 MuMu 实例4实测16512就绪, 但 QQ 阅读配置仍为前一天16513; 阅读及全部交接检查均设备错误。
+**根因 / 修改**：`scripts/daily_all.py::bind_mumu_device` 从该实例自身的 `vm_config.json` 读取当前端口, 实测 boot_completed=1 后通过 `QQREADER_ADB_ADDRESS` 传递给阅读、交接及全部后续子进程; 不再依赖上次静态端口。`--plan-only` 不连接设备。其他任务和旧失败凭据保持原状。
+**验证**：`tests.test_daily_device_binding` 与 `tests.test_daily_plan_history` 共10项通过, 语法与diff检查通过。正式补跑已触发, 最终验收由今日流水线记录确认。
+**未覆盖 / 遗留**：本条添加时正式补跑仍在进行; 未跑全量pytest, 未提交或推送。
+**分支**：`codex/qq-reader-failures-20261030`。
+**回滚**：仅移除本条设备绑定函数、调用及对应测试, 不覆盖前序改动和本机数据。
+
+---
+
+## 2026-10-29 · 完成等级广告和外部应用并接入六项每日动态计划
+
+**触发**：用户要求实机完成等级页广告、外部应用, 完成后加入默认每日运行, 并减少当天已成功任务的重复执行。
+
+| 模块 | 现象 / 根因 | 修改 |
+| --- | --- | --- |
+| 外部应用 | 大众点评已打开, 返回QQ后落在“客户端官方下载中心”中转页; 原识别要求同一OCR行同时出现应用名和打开文案, 且图形返回箭头未被OCR识别 | `external_app.py` 以完整标题与“立即打开/下载”共同确认已知中转页, 仅在该页使用页头返回位置; 返回后复查同一任务行 |
+| 等级广告 | 积分广告出现15秒体验弹窗, 跳过后仍未完成; 浏览落地页显示登录表单, 通用返回未退出 | `level_ad.py` 识别已知体验弹窗、仅浏览后返回; 确认登录落地页时只操作页头返回, 不填写/提交登录、不接受安装; 失败即时留截图, 仍按赠币卡移除及积分同行完成标记验收 |
+| 每日入口 | `daily_all.py` 只有四项, 失败后整轮重跑长任务, GUI正式预设缺外部应用 | CLI与GUI正式预设均包含阅读、听书、游戏、奖励页广告、等级广告、外部应用; `daily_plan.py` 合并两个记录根目录, 按北京时间04:00业务日跳过明确成功项, 失败/运行中/验证码/短试跑不抵扣正式任务; CLI提供`--plan-only`和`--force` |
+| 广告入口与运行环境 | 定时入口曾使用缺图像依赖的嵌入式Python, GUI/CLI广告路径不一致 | `daily_all.py` 子任务使用本机配置Python; `run_task.py` 广告统一调用已验证MVP专用脚本并保留独立超时及本任务进程树清理; MVP与滑块脚本支持`--config`, 仅12/12完成写入规范成功凭据 |
+
+**改动文件**：`qqreader/daily_plan.py`, `qqreader/tasks/{level_ad,external_app}.py`, `qqreader/gui/{app,task_catalog}.py`, `scripts/{daily_all,dynamic_plan,run_task,mvp_daily,mvp_ad_flow,live_captcha_auto}.py`, 本日志、README、相关测试与真实OCR夹具。本机`runtime/gui_tasks.json`保存正式六项默认选择, 不提交本机记录和截图。
+
+**验证**：39项标准库回归通过, 语法检查与`git diff --check`通过。外部GUI批次`daily_20261029_141912_1e3a0b3c`确认大众点评ALREADY_DONE、百度地图SUCCEEDED; 首次点评打开与停留在此前失败批次中实际执行, 本批次没有重复已完成的点评。等级GUI批次`daily_20261029_144300_d00cf14d`为SUCCEEDED, 赠币卡完整等级页连续3帧移除、积分行“今日已完成”; 广告实际播放发生在此前批次, 此最终批次核对已完成状态, 未再次观看已完成的广告。CLI普通计划六项均跳过, `--force --plan-only`列出全部六项。GameFlow实际入口run1009于14:49:31至14:49:38成功, 日志确认六项当天已完成, 未重跑阅读/听书/游戏。
+
+**未覆盖 / 遗留**：环境未安装pytest, 未运行全量pytest; 跨04:00边界、坏记录、短试跑和广告超时清理由单元测试覆盖, 尚未等到真实跨日运行; 未提交或推送, 保留其他既有修改。
+**分支**：`codex/qq-reader-daily-20261027`。
+**回滚**：仅撤销本条列出的新增规划器、默认任务接入和两项收尾增量, 不覆盖既有任务修复、真实成功记录或本机配置。
+
+---
+
+## 2026-10-29 · 广告专用脚本兼容新的退出确认文案
+
+**触发**：用户要求只重跑广告, 专用滑块脚本解除验证后广告从1/12推进到4/12, 京东广告停在退出确认弹窗。
+**现象 / 根因**：`mvp_ad_flow.py` 只匹配“现在退出就没有奖励哦”和“放弃奖励”, 实机变为“现在离开没有奖励哦”和“放弃领取”, 后续重跑在残留弹窗上找不到“立即观看”。
+**修改**：退出弹窗识别兼容两组文案, `close_ad` 使用实际识别到的放弃按钮, 启动遇到该已知弹窗时先退出未完成广告并确认福利页后再读取基线。
+**改动文件**：`scripts/mvp_ad_flow.py`, `tests/test_mvp_ad_exit_dialog.py`, `tests/fixtures/ad_exit_dialog_20261029.json`, 本日志。
+**验证**：24项回归通过（含3项真实退出弹窗OCR回归）, 语法检查和git diff --check通过; `live_captcha_auto.py` 第5轮实机SOLVED。仅广告重跑13:35启动, 4/12处复现弹窗文案变化; 修复后13:46至13:56连续8次到账, 实机最终12/12且广告卡“明日再来”, 今日赠币174, 脚本退出码0。证据为`D:\GameFlow\logs\qq_ads_only_fixed_20261029.log`及`D:\GameFlow\logs\adflow\daily_8_end.png`。
+**未覆盖 / 遗留**：未运行完整pytest; 未重跑阅读、听书和游戏, 未更改其已有完成记录; 其他已有未提交修改保留, 未自动提交issue。
+**分支**：`codex/qq-reader-daily-20261027`, 未提交、未推送。
+**回滚**：仅撤销本条涉及的广告弹窗兼容增量, 不覆盖已有任务和配置修改。
+
+---
+
+## 2026-10-28 · 外部应用流程仅保留大众点评和百度地图
+
+**触发**：用户明确要求仅保留大众点评和百度地图。
+**现象 / 根因**：此前四项白名单包含携程与虎牙，登录阻塞不符合最新任务范围。
+**修改**：`qqreader/tasks/external_app.py` 白名单缩为两项；中转页识别同步限定两项；移除虎牙签到专用代码及结果字段。`qqreader/gui/task_catalog.py` 的任务名称和说明同步改为点评+地图；更新对应回归测试，加入被移除应用中转页不可识别的断言。
+**验证**：21项回归通过，git diff --check无错误。此前实机已确认点评、地图各获得10赠币并显示明日再来；本次只缩减范围，未重复运行已完成任务，未启动脚本。
+**未覆盖 / 遗留**：未运行完整pytest（未安装）；缩减范围后的流程未另做实机复跑。
+**分支**：`codex/qq-reader-daily-20261027`，基线dcac7bf，未提交、未推送、未合并，保留既有其他修改。
+**回滚**：仅还原本条涉及的白名单、界面文案和测试增量，不改已有运行记录、其他任务或GameFlow调度。
+
+---
+
+## 2026-10-28 · 实机识别四项外部应用任务并替换旧点击流程
+
+**触发**：用户要求完整跑阅读、听书、游戏，并识别除京东金融外的外部应用。旧外部流程批次 `daily_20261028_162903_9c64f345` 失败，旧代码只支持大众点评、百度地图，点评按钮旧文案不匹配且以其他任务的明日再来或返回页作成功证据。
+
+| 模块 | 根因 / 修改 |
+| --- | --- |
+| `tasks/external_app.py` | 用10-28真实奖励卡建立大众点评、百度地图、携程旅行、虎牙直播四项白名单；同一任务行完整按钮匹配；被悬浮抽奖遮挡先滚动；点击后以实际前台包名确认打开，停留后返回并按同一行完成标记验收；不点击京东金融、现金、登录、权限或分享入口 |
+| `scripts/run_task.py`、`gui/task_catalog.py` | 外部任务改用原生流程与逐项证据记录，GUI展示四项应用 |
+| 本机配置 | MuMu前端拉起后端口有变化，按当前管理器实测地址更新连接 |
+
+**验证**：20项回归通过（含真实OCR白名单、遮挡按钮拒绝、跨任务完成标记排除、中转页返回、虎牙签到和登录保护识别）。GUI完整正式批次 `daily_20261028_143556_02ff9b1f` 三项全部成功：阅读35分钟并领取奖励；听书35分钟并确认暂停、已领取；游戏25分钟有成功记录。已调用MuMu实例4前端并激活，Windows截图接口超时，页面核对采用ADB截图。外部GUI批次 `daily_20261028_164743_21a4f73a` 实际打开大众点评并获得10赠币（184→194），返回加载过早判失败；`daily_20261028_164942_624fd798` 实际打开百度地图，返回停在应用中转页；修复后 `daily_20261028_165334_f5c840e3` 确认点评、地图均明日再来（累计204赠币），且携程、虎牙实际前台包名确认打开；携程登录页导致奖励未确认，虎牙仅打开也未完成。`daily_20261028_165839_a1bf027b` 实机点击虎牙新人立即签到，出现登录后才能继续操作，奖励未完成；同时暴露从下方无法向上查卡，已修复。最终 `daily_20261028_170232_03d685f4` 实机确认向上查找恢复，点评、地图均已完成；携程前台确认失败，当前MuMu停在短信验证码输入页，停止继续输入和复跑。所有失败记录保留，没有改成成功。
+**未覆盖 / 遗留**：携程、虎牙需要人工登录，四项点击都曾实际打开，但只完成点评、地图奖励。最新登录保护提前停止分支仅由单测覆盖，为保留短信验证码现场未再运行。未运行完整pytest（未安装）；未自动接受外部应用权限、隐私或登录提示。GUI任务配置结束后恢复原值，脚本关闭，MuMu前端保留。
+**分支**：`codex/qq-reader-daily-20261027`，未提交、未推送、未合并，保留其他已有修改。
+**回滚**：仅还原本条代码与目录中的对应增量；不修改旧工程备份或GameFlow调度。
+
+---
+
+## 2026-10-28 · GitHub版本独立验证、补齐运行环境并完成广告等级验收
+
+**触发**：用户要求下载GitHub新版本继续实机尝试；官方master为dcac7bf，与本地基线相同。独立下载保留原有本地修复，源码ZIP的147个Python文件逐字节校验一致。
+
+| 模块 | 现象 / 根因 | 修改 |
+| --- | --- | --- |
+| 本机配置 | 精简Python缺少图像依赖，滑块求解失败 | 使用现有GameFlow虚拟环境，保存slide求解器配置；未安装新依赖 |
+| `tasks/level_ad.py`、`scripts/run_task.py` | 赠币广告领取后整张卡消失，原验收仍找按钮；等级任务未接入配置求解器 | 连续3帧完整等级页确认赠币卡移除；积分仍按同一行今日已完成验收；使用配置守卫并复查验证码消失 |
+| `tasks/level_ad.py` | 加速广告跳至提现推广挽留弹窗，观察超时 | 禁用等级广告加速入口；完整OCR同时确认退出文案、放弃现金和去领现金后，只点放弃现金，再重新观察 |
+
+**改动文件**：上表文件、`tests/test_daily_failures_20261028.py`、真实OCR夹具、本机配置、本日志；其他前序修复见下条。上游副本仅调整本机配置、CMD换行和运行依赖链接，不覆盖维护目录。
+**验证**：15项回归通过，git diff --check无错误；此前11项已有无参回归断言通过，完整pytest未运行（未安装）。上游原版GUI批次 `daily_20261028_135509_203053dd` 成功自动解除拼图验证码，但广告、等级、听书奖励仍失败。维护版GUI批次 `daily_20261028_140343_ceed71d7`：1分钟听书成功，暂停已验证；每日广告成功，记录 `DailyAdFlow_20261028_142021_472301` 有12/12截图；该批次等级失败，后续修复。等级复跑 `daily_20261028_142213_f8808e4f` 在提现挽留弹窗超时，保留失败记录。最终GUI复跑 `daily_20261028_142836_71fd141b` 成功，实机退出挽留弹窗、赠币卡连续三帧已移除、积分行今日已完成。
+**未覆盖 / 遗留**：最终复跑积分已完成，禁用加速后的新广告播放分支尚未再次触发；真实赠币广告观看及积分广告拉起在前序批次发生，最终仅验证完成状态与弹窗恢复。本次未重跑已成功的阅读、游戏，也未另跑35分钟听书。上游最新版本本身未消除上述问题，日常使用保留修复版。
+**分支**：`codex/qq-reader-daily-20261027`，未提交、未推送、未合并；保留开工前已有修改。
+**回滚**：仅还原本条对应增量及本机Python/验证码配置，不覆盖已有改动。上游下载和证据在GameFlow downloads及各目录runtime中。
+
+---
+
+## 2026-10-28 · 修复每日领奖遮挡、听书收尾及广告浏览与等级页验收
+
+**触发**：完整 GUI 批次 `daily_20261028_004257_664326e5` 中，首轮阅读领奖被签到弹窗遮挡；听书已听35分钟但后置领取找不到入口；等级广告点“我的”无页面变化；每日广告因浏览要求停止。
+
+| 模块 | 现象 / 根因 | 修改 |
+| --- | --- | --- |
+| `tasks/reading_reward.py` | 能识别遮罩后的阅读卡，于是点击被签到弹窗截获 | 每次读取奖励页先检查验证码、关闭弹窗并重新确认，再定位阅读奖励；验证码透传退出码10 |
+| `tasks/audiobook_reward.py`、`scripts/daily_all.py` | 听书结束仍在播放页，旧逻辑盲点书架坐标且只找顶部入口 | 幂等暂停并验证媒体状态；公共导航/交接确认起点；只点每日听书行按钮并核对同一行已领取证据 |
+| `scripts/run_task.py` | 队列首项听书没有前项交接，残留广告页导致旧流程超时 | 播放前也确认公共书架起点 |
+| `tasks/level_ad.py`、`scripts/run_task.py` | 底部标签贴近导航边缘；旧等级流程未核对赠币行且不支持浏览广告 | 点击已识别tab上方图标，确认等级入口；支持展开的等级福利页；两项广告复用广告适配器，分别检查赠币/积分行完成标记，最多3条重试 |
+| `tasks/ad.py`、`tasks/ad_corner.py` | 浏览广告直接报错；精简Python缺OpenCV导致图形X始终无法识别 | 仅识别明确详情入口、确认跳转、浏览35秒后返回；购买/下载型广告关闭换条，连续无效有上限；标准库PNG解码+四向斜线和圆环检测，排除静音图标 |
+| `reward/nav.py` | 书架动态领币按钮位置不固定 | 放宽纵向范围，仍限制右侧完整领币文案，排除悬浮图标 |
+
+**改动文件**：上表文件，`tests/test_daily_failures_20261028.py`、真实OCR与广告顶角截图夹具、本日志。原有GUI F8正式预设快捷键一并记录。
+**验证**：11项标准库回归通过；11项已有无参回归断言通过。完整pytest未运行，环境未安装pytest。GUI复跑 `daily_20261028_041617_2b7ca07c`：阅读奖励检查、听书领奖成功，设备确认停止播放。复跑 `daily_20261028_042708_52e9fd7b`：每日广告详情浏览后出现“恭喜获得奖励”、成功关闭并返回奖励页，随后安全验证触发，记录 `DailyAdFlow_20261028_043032_666242` 为BLOCKED_BY_CAPTCHA，未自动求解。
+**未覆盖 / 遗留**：后续补入的听书首项起点检查、展开等级福利页分支尚待验证码解除后再次实机验证；广告12/12及等级两项完成未通过，不标成功；暂停播放中的音频尚待1分钟播放复测。阅读签到遮罩分支由本轮真实OCR回放覆盖，复跑时当日弹窗未再次出现。
+**分支**：`codex/qq-reader-daily-20261027`，尚未提交、推送或合并，保留开工前已有未提交改动。
+**回滚**：仅还原本条对应增量；不要覆盖开工前已有改动，不修改旧工程备份目录。
+
+---
+
+## 2026-10-28 · 修复 QQ 阅读模拟器选择与游戏、广告入口
+
+**触发**：10 月 27 日 GUI 试跑 `daily_20261027_232244_69549b50`：阅读成功、听书后置奖励领取失败、游戏停留书架；后续广告查找失败。
+
+| 模块 | 现象 / 根因 | 修改 |
+| --- | --- | --- |
+| `启动QQReaderGUI.cmd` | 启动器硬编码实例 0 且配置读取命令转义错误 | 读取本机配置中的管理器、ADB、实例和地址；设备已连接时跳过可能阻塞的管理器查询 |
+| `qqreader/tasks/game.py` | 游戏任务只依赖旧入口特征, 新书架按钮文案不匹配 | HOME 下复用奖励页 OCR 导航并确认页面 |
+| `qqreader/reward/nav.py` | 广告查找从游戏卡向下滚, 错过上方视频卡 | 看到游戏卡或底部标记时向上查找 |
+| `qqreader/tasks/ad.py` | 要求跳转第三方浏览的广告反复退出且计数不增 | 识别实机“点击后看/浏览30秒获得奖励”并停止报告 |
+| `qqreader/gui/app.py` | GUI 子进程输出仅显示在窗口, 关闭后无法诊断 | 输出另存 `runtime/logs/gui_output_<pid>.log`; F6 选择一分钟试跑预设 |
+
+**改动文件**：上表文件、`tests/test_recovery_20261027.py`、本日志。
+**验证**：GUI 一分钟阅读成功；听书 MAA 节点播放并计时成功, 一分钟不足以领取 30 分钟奖励, exit 2；游戏单项复跑 `DailyGameFlow_20261027_234314_104352` 成功；广告进入视频后遇外部浏览要求, 中止；两个真实 OCR 帧回归断言通过。pytest 未安装。
+**未覆盖 / 遗留**：外部浏览广告停止规则未再次实机复验；广告 12/12 和完整 30 分钟听书未验证；管理器在设备未连接时仍可能查询阻塞。
+**分支**：`codex/qq-reader-daily-20261027`。
+**回滚**：还原本条涉及的本次修改, 保留原有未提交改动。
+
+---
+
+## 2026-10-27 · 修复书架领币入口尾随箭头识别
+
+**触发**：10 月 27 日 DailyAdFlow 入口定位失败，DailyGameFlow 停留书架；历史真实 OCR 帧出现“领20赠币>”。
+
+| 模块 | 现象 / 根因 | 修改 |
+| --- | --- | --- |
+| `qqreader/reward/nav.py::_shelf_reward_button` | 按钮文字带箭头时全匹配失败，导致无法从书架进入奖励页 | 允许按钮文案尾随箭头，仍限定书架顶部位置并等待奖励页确认 |
+| `启动QQReaderGUI.cmd` | 精简版 Python 缺少 tkinter 且忽略 PYTHONPATH，GUI 无法启动 | 使用具备 tkinter 的本地解释器启动 GUI 文件，任务解释器配置不变 |
+
+**改动文件**：`qqreader/reward/nav.py`、`tests/test_issue15_reward_nav.py`、`启动QQReaderGUI.cmd`、本日志。
+**验证**：真实 OCR 帧断言通过；pytest 当前环境不可用；GUI 窗口已启动，但窗口截图超时，无法完成实机交互。
+**未覆盖 / 遗留**：听书旧运行组件已从本机发行包恢复，尚未验证；游戏和广告完整运行未验证。
+**分支**：`codex/qq-reader-daily-20261027`。
+**回滚**：还原上述本次修改；旧组件可移回来源目录。
+
+---
+
+---
+
 ## 2026-10-30 · 游戏挂机：画面冻结安全网不再把静止挂机当卡死，冻结阈值改为可配置
 
 **触发**：用户审阅代码指出（本会话）：`qqreader/runner/runner.py` 主循环末尾的「画面冻结」安全网（注释 QQR-FIX1，2026-09-12 随 `8267012` 入库）会打断 `DailyGameFlow` 的静止挂机。离线模拟复现：`build_game_definition`，观测器恒返回同一帧，FakeClock，默认 `RunnerConfig`，挂机 22 分钟、超时 30 分钟。没有实机记录；实机是否触发取决于挂机期间 OCR 是否完全不变（例如全屏游戏没有状态栏时钟）。
@@ -461,6 +901,8 @@ MFAAvalonia 实机冒烟 #2（修复 83c382c / 54715b2 / ff08660 之后重跑）
 **未覆盖 / 遗留**：本次实机列表及时加载，延迟加载和验证码分支由真实帧回放覆盖；未实机跑满 33 分钟或验证跨段返回、服务端新增阅读时长与新奖励到账；全量测试的 4 项原有失败未修。原有 `qqreader/runner/runner.py` 修改、启动脚本及验证码截图删除均保留，未纳入本次提交。
 **分支**：`codex/qqr-55-reading-ocr-20260930`
 **回滚**：`git log --oneline -S "等待书架列表加载后确认自动阅读书目" -- CHANGELOG.md` 定位本次提交，随后 `git revert <hash>`。
+
+---
 
 ---
 

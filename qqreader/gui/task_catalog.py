@@ -295,8 +295,8 @@ DEFAULT_TASK_CATALOG: Tuple[TaskSpec, ...] = (
         group="外部应用",
         legacy_name="05 外部应用每日流程（大众点评+百度地图）",
         entry="DailyExternalAppFlow",
-        default_enabled=False,
-        description="可选：只处理大众点评和百度地图，不打开京东。",
+        default_enabled=True,
+        description="仅打开大众点评（2026-11-08起不再打开百度地图），逐行核对任务完成状态。",
         fields=(_count_field(1, maximum=1), _timeout_field(30)),
     ),
     TaskSpec(
@@ -336,6 +336,7 @@ FORMAL_PRESET_KEYS = frozenset(
         "DailyGameFlow",
         "DailyAdFlow",
         "DailyLevelAdFlow",
+        "DailyExternalAppFlow",
     }
 )
 TRIAL_PRESET_KEYS = frozenset(

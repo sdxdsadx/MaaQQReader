@@ -292,3 +292,11 @@ def test_gap_detection_falls_back_to_parameterized_slider_offset() -> None:
 
     assert gap_x == 484
     assert gap_x - (slider_box[0] + slider_box[2] // 2) == 316
+
+
+def test_shelf_reward_button_accepts_observed_arrow():
+    # OCR 实机日志 maafw.bak.2026.10.22-05.02.02.952.log。
+    from qqreader.reward.nav import _shelf_reward_button
+    frame = [("再读4分钟", (464, 202, 134, 34)),
+             ("领20赠币>", (468, 258, 173, 43))]
+    assert _shelf_reward_button(frame) == frame[1]

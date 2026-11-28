@@ -6,9 +6,8 @@ QQReader：Windows 本地运行的 QQ 阅读每日任务自动化（MaaFramework
 
 ## Project overview
 
-- 唯一维护目录：`G:\project_X`。`Documents\Codex` 下的旧脚本已归档到 `docs/legacy/`，不要运行旧入口。
-- 所有 agent 每次修改只在 `G:\project_X` 内进行：新增、改内容、删除都限于本目录；目录外的文件（包括 `Documents\Codex`、其他项目和全局配置）不改。
-- 旧工程 `_backup_old_project_20260909_200716/` 只作参考，不在其中修改；但它**仍是运行依赖**：听书任务 `DailyAudiobookFlow` 目前通过其中的 `tools\run_maa_ad.py` 调用旧流程（2026-09-27 试跑日志确认），不要移动、重命名或删除它。
+- 本仓库已内置便携听书运行器 `scripts/run_maa_ad.py`；旧工程 `_backup_old_project_20260909_200716/` 仅作回退参考，不在其中修改。
+- AI 快速上手提示词位于 [`PROMPTS.md`](PROMPTS.md) 与 `prompts/`，配套 Skill 位于 `.claude/skills/qqreader-quickstart/SKILL.md`；一键体检与配置向导为 `scripts/setup_env.py`。
 - 代码入口：
   - `qqreader/`：核心包（页面状态机、任务契约、恢复、验证码守卫）
   - `qqreader/maa/`：MaaFramework 适配
@@ -28,7 +27,7 @@ QQReader：Windows 本地运行的 QQ 阅读每日任务自动化（MaaFramework
   - `调试QQReader.cmd`：冷启动、体检、识别检查、单任务、测试、冷停止
 - `调试QQReader.cmd` 必须保持 **GBK** 编码，调用外部程序后要重新执行 `chcp 936`。其余源码和配置一律 UTF-8。
 - 启动 GUI 必须用 `启动QQReaderGUI.cmd`（它会定位 Python、查询 MuMu 的 ADB 端口、写入本机配置、设置 PYTHONPATH）。直接双击 `dist\QQReaderGUI.exe` 不会加载本机配置，运行时会提示“请先加载本机配置文件”。
-- `启动QQReaderGUI.cmd` 默认打开 **MFAAvalonia**（MaaFramework 官方通用 GUI，v2.16.2）：程序文件需自行下载 win-x64 包解压到 `mfa\` 下（gitignore，只跟踪 `mfa/interface.json`、`mfa/resource/`、`mfa/agent/`），Agent 运行需要 `py -3.10 -m pip install "MaaFw==5.12.3"`。`启动QQReaderGUI.cmd classic` 打开旧 Tkinter GUI（动态计划、截取封面、一键启动模拟器等功能仍只有旧 GUI 有）。
+- `启动QQReaderGUI.cmd` 默认打开内置零依赖 **Tkinter GUI**（完整支持动态计划、截取封面、一键无人值守 `--run-daily --exit-after-run` 与多模拟器自动发现，并兼容 `classic` 参数）；传参 `mfa`（`启动QQReaderGUI.cmd mfa`）可打开可选的 **MFAAvalonia**（程序文件需自行下载 win-x64 解压到 `mfa\` 并安装 `MaaFw==5.12.3`）。
 - `mfa/interface.json` 与 `mfa/resource/pipeline/qqreader.json` 是由 `qqreader/mfa/interface.py` 从任务目录（`qqreader/gui/task_catalog.py`）生成的，不要手改：改了 `task_catalog.py` 后必须跑 `py -3.10 scripts/build_mfa_interface.py` 重新生成，否则 `tests/test_mfa_interface.py`（用 `--check` 比对）会失败。
 - 打包 GUI：`scripts\build-gui-exe.cmd`，产物为 `dist/QQReaderGUI.exe`。GUI 会加载当前源码，改了源码不一定要重新打包；改了 GUI 本身才需要重建。
 

@@ -145,6 +145,7 @@ def test_formal_preset_selects_complete_daily_flow_and_restores_defaults() -> No
         "DailyGameFlow",
         "DailyAdFlow",
         "DailyLevelAdFlow",
+        "DailyExternalAppFlow",
     }
     assert settings["DailyReadingFlow"].values["minutes"] == 35
     assert settings["DailyGameFlow"].values["duration_minutes"] == 25

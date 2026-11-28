@@ -1,0 +1,7 @@
+# 核心调度与 GUI 仅依赖 Python 标准库（含 tkinter）。
+# 以下依赖用于自动滑块验证码求解与听书封面缩放（强烈推荐安装）：
+numpy>=1.24
+opencv-python-headless>=4.8
+# 可选（用于部分窗口截图回退和运行测试）：
+# pillow>=10.0
+# pytest>=7.0

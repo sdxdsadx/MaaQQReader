@@ -27,6 +27,7 @@ _ALLOWED_MACHINE = {
     "adb_address",
     "package_name",
     "emulator_path",
+    "emulator_vm_index",
     "python_executable",
     "resolution",
     "screenshot_dir",

@@ -58,6 +58,9 @@ class FeatureKeys:
     ad_ocr_close: str = "关闭"
     ad_ocr_continue: str = "继续观看"
     ad_ocr_abandon_reward: str = "放弃奖励"
+    #: 2026-10-23 实测：淘宝拉活广告的弹窗按钮是「放弃领取」（不是「放弃奖励」），
+    #: 只能点它才能关掉模态弹窗，否则顶部 X 被弹窗挡住永远关不掉。
+    ad_ocr_abandon_claim: str = "放弃领取"
     #: 跳过广告时出现的「确定要退出吗?」弹窗按钮。
     ad_ocr_claim_after_exit: str = "去领取奖励"
     ad_ocr_force_exit: str = "坚持退出"

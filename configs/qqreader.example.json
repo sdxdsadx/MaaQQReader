@@ -4,27 +4,40 @@
     "adb_path": "C:\\path\\to\\adb.exe",
     "adb_address": "127.0.0.1:16384",
     "package_name": "com.qq.reader",
-    "emulator_path": "C:\\path\\to\\MuMuPlayer.exe",
-    "python_executable": "C:\\path\\to\\python.exe",
+    "emulator_path": "C:\\path\\to\\MuMuManager.exe",
+    "emulator_vm_index": 0,
+    "python_executable": "",
     "resolution": [720, 1280],
-    "screenshot_dir": "runtime/screenshots",
-    "log_dir": "runtime/logs",
-    "record_dir": "runtime/records",
-    "maa_runtime_dir": "C:\\path\\to\\MaaFramework",
-    "maa_resource_dir": "C:\\path\\to\\MaaFramework\\resource",
-    "maa_agent_dir": "C:\\path\\to\\MaaFramework\\MaaAgentBinary",
+    "screenshot_dir": "../runtime/screenshots",
+    "log_dir": "../runtime/logs",
+    "record_dir": "../runtime/records",
+    "maa_runtime_dir": "../dev",
+    "maa_resource_dir": "../dev/resource",
+    "maa_agent_dir": "../dev/MaaAgentBinary",
     "maa_controller": "adb",
     "maa_short_side": 720,
     "maa_custom_dir": null
   },
   "captcha": {
-    "solver": "manual",
+    "solver": "slide",
     "max_attempts": 2,
     "verify_frames": 3,
     "verify_interval_seconds": 1.0,
     "slide_roi": null
   },
   "tasks": {
+    "DailyReadingFlow": {
+      "enabled": true,
+      "timeout_seconds": 5400,
+      "retry": 2,
+      "feature_overrides": {}
+    },
+    "DailyAudiobookFlow": {
+      "enabled": true,
+      "timeout_seconds": 3000,
+      "retry": 2,
+      "feature_overrides": {}
+    },
     "DailyAdFlow": {
       "enabled": true,
       "timeout_seconds": 2700,
