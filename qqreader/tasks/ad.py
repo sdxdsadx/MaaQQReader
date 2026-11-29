@@ -47,7 +47,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from ..maa.client import MaaClient
 
 AD_TASK_NAME = "DailyAdFlow"
-DEFAULT_AD_TIMEOUT_SECONDS = 45 * 60
+DEFAULT_AD_TIMEOUT_SECONDS = 30 * 60
 
 
 def _image_corner_x(png: bytes) -> Optional[tuple[int, int]]:

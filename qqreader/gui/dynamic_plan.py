@@ -79,7 +79,7 @@ def plan_from_cards(cards):
             else:
                 settings[key].enabled = True
                 field = "duration_minutes" if key == "DailyGameFlow" else "minutes"
-                settings[key].values.update({field: missing + 5, "count": 1, "timeout_minutes": missing + 20})
+                settings[key].values.update({field: missing + 5, "count": 1, "timeout_minutes": missing + 12})
             notes.append(f"{marker}：缺少{missing:g}分钟，追加5分钟")
         elif key == "DailyGameFlow" and "任一在线游戏20分钟" in text and "去玩游戏" in text:
             settings[key].enabled = True
@@ -97,7 +97,7 @@ def plan_from_cards(cards):
         total = max(reading) + 5
         count = max(1, math.ceil(total / 120))
         settings["DailyReadingFlow"].enabled = True
-        settings["DailyReadingFlow"].values.update(count=count, minutes=total / count, timeout_minutes=total / count + 15)
+        settings["DailyReadingFlow"].values.update(count=count, minutes=total / count, timeout_minutes=total / count + 8)
     notes.append("等级广告：奖励页无法确认等级卡状态，保持未选择")
     return settings, notes
 

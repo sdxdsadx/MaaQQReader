@@ -27,6 +27,7 @@ from pathlib import Path
 if str(Path(__file__).resolve().parents[1]) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from qqreader.gui.task_catalog import default_timeout_minutes
 from qqreader.runner.exit_codes import describe_exit_code
 from qqreader.workflow import (
     DailyFlowRecorder,
@@ -126,12 +127,38 @@ def _find_shelf_reward_entry(boxes):
     return max(candidates, key=lambda item: item[1][0], default=None)
 
 
-def run(task: str, extra: list[str]) -> tuple[int, float]:
+def task_timeout_minutes(task: str, extra: list[str] | None = None) -> float:
+    """按任务类型与时长参数计算合适的单任务超时（分钟），避免短任务空等 40 分钟。"""
+    args = list(extra or [])
+    if task == "DailyGameFlow" and "--duration-minutes" in args:
+        idx = args.index("--duration-minutes")
+        if idx + 1 < len(args):
+            try:
+                return max(8.0, float(args[idx + 1]) + 6.0)
+            except ValueError:
+                pass
+    if task in ("DailyReadingFlow", "DailyAudiobookFlow") and "--minutes" in args:
+        idx = args.index("--minutes")
+        if idx + 1 < len(args):
+            try:
+                buffer_min = 8.0 if task == "DailyReadingFlow" else 7.0
+                return max(8.0, float(args[idx + 1]) + buffer_min)
+            except ValueError:
+                pass
+    return default_timeout_minutes(task, default=30.0)
+
+
+def run(task: str, extra: list[str], timeout_minutes: float | None = None) -> tuple[int, float]:
     stamp = datetime.now().strftime("%Y%m%d")
     # 每任务独立日志，避免并发/缓冲交错混串
     log = LOGDIR / f"daily_all_{stamp}_{task}.log"
+    effective_timeout = (
+        float(timeout_minutes)
+        if timeout_minutes is not None
+        else task_timeout_minutes(task, extra)
+    )
     cmd = [PY, str(RUN_TASK), "--config", str(CONFIG), "--task", task,
-           "--timeout-minutes", "40"] + extra
+           "--timeout-minutes", f"{effective_timeout:g}"] + extra
     t0 = time.time()
     print(f"[{datetime.now():%H:%M:%S}] ▶ {task}", flush=True)
     with open(log, "a", encoding="utf-8") as fh:

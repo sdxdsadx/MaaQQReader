@@ -10,14 +10,14 @@
 | --- | --- | --- | --- |
 | `LaunchQQReader` | 启动 QQ 阅读并关闭开屏弹窗 | — | 工具按钮 |
 | `SmokeTest` | 页面识别检查 | — | 工具按钮 |
-| `DailyReadingFlow` | 每日自动阅读，结束后自动领取阅读奖励 | 2 次 × 35 分钟，超时 50 | ✓ |
-| `DailyAudiobookFlow` | 每日听书，结束后关闭悬浮框并领取赠币 | 35 分钟，超时 50 | ✓ |
-| `DailyGameFlow` | 奖励页 → 去玩游戏 → 游戏大厅 → 在线玩 → 游戏中心 → 登录/协议 → 领币计时 → 退出 | 挂机 25 分钟，超时 35 | ✓ |
-| `DailyAdFlow` | 奖励页视频广告，目标 12/12 | 超时 45 | ✓ |
-| `DailyLevelAdFlow` | 我的 → 等级：赠币广告 + 积分广告 | 超时 30 | ✓ |
-| `DailyExternalAppFlow` | 外部应用（大众点评；百度地图已移除） | 超时 30 | 可选 |
-| `ClaimOneReward` | 重新检查阅读奖励（失败重试用） | 超时 10 | 可选 |
-| `ClaimAudiobookReward` | 仅领取已达标的听书奖励 | 超时 10 | 可选 |
+| `DailyReadingFlow` | 每日自动阅读，结束后自动领取阅读奖励 | 2 次 × 35 分钟，超时 43 | ✓ |
+| `DailyAudiobookFlow` | 每日听书，结束后关闭悬浮框并领取赠币 | 35 分钟，超时 42 | ✓ |
+| `DailyGameFlow` | 奖励页 → 去玩游戏 → 游戏大厅 → 在线玩 → 游戏中心 → 登录/协议 → 领币计时 → 退出 | 挂机 25 分钟，超时 30 | ✓ |
+| `DailyAdFlow` | 奖励页视频广告，目标 12/12 | 超时 30 | ✓ |
+| `DailyLevelAdFlow` | 我的 → 等级：赠币广告 + 积分广告 | 超时 15 | ✓ |
+| `DailyExternalAppFlow` | 外部应用（大众点评；百度地图已移除） | 超时 5 | 可选 |
+| `ClaimOneReward` | 重新检查阅读奖励（失败重试用） | 超时 4 | 可选 |
+| `ClaimAudiobookReward` | 仅领取已达标的听书奖励 | 超时 4 | 可选 |
 
 任务目录定义在 `qqreader/gui/task_catalog.py`，新增任务只需在 `DEFAULT_TASK_CATALOG` 中登记，GUI 会自动生成队列行与参数表单。
 

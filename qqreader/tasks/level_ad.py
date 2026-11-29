@@ -525,8 +525,13 @@ def read_level_boxes(client, guard, context):
         return checked_reward_boxes(client)
 
 
+DEFAULT_LEVEL_AD_TIMEOUT_SECONDS = 15 * 60
+SINGLE_AD_WATCH_TIMEOUT_SECONDS = 120
+MAX_LEVEL_AD_ATTEMPTS = 6
+
+
 def run_level_ads(client, observer, device, recognizer, *, package, screenshot_dir: Path,
-                  timeout_seconds=600, captcha_guard=ManualCaptchaGuard(), record_dir=None,
+                  timeout_seconds=DEFAULT_LEVEL_AD_TIMEOUT_SECONDS, captcha_guard=ManualCaptchaGuard(), record_dir=None,
                   failure=None):
     deadline = time.monotonic() + timeout_seconds
     screenshot_dir = Path(screenshot_dir)
@@ -621,7 +626,7 @@ def run_level_ads(client, observer, device, recognizer, *, package, screenshot_d
         minigame_seen_at = None
         minigame_returns = 0
         minigame_start_app_done = False
-        while time.monotonic() < min(deadline, started + 180):
+        while time.monotonic() < min(deadline, started + SINGLE_AD_WATCH_TIMEOUT_SECONDS):
             observation = observer.observe(None)
             texts = "".join(observation.ocr_texts)
             current_app = getattr(observation, "current_app", None)
@@ -913,7 +918,7 @@ def run_level_ads(client, observer, device, recognizer, *, package, screenshot_d
                 print(f"[level-ad] {kind} 今日已有成功凭据, 跳过", flush=True)
                 continue
         done = False
-        for attempt in range(12):
+        for attempt in range(MAX_LEVEL_AD_ATTEMPTS):
             for scroll in range(9):
                 if time.monotonic() >= deadline:
                     return fail("LEVEL_TIMEOUT", "等级广告达到独立超时", kind=kind)

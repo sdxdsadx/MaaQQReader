@@ -30,6 +30,7 @@ from ..gui.task_catalog import (
     DEFAULT_TASK_CATALOG,
     FORMAL_PRESET_KEYS,
     TRIAL_PRESET_KEYS,
+    TRIAL_TIMEOUT_MINUTES,
     TaskSettingField,
     TaskSpec,
 )
@@ -189,7 +190,10 @@ def build_interface(
                 "预设不能设置重复次数，请把每项的重复次数改为 1。"
             ),
             enabled_keys=TRIAL_PRESET_KEYS,
-            overrides={key: 1 for key in _TRIAL_MINUTE_KEYS},
+            overrides={
+                **{key: 1 for key in _TRIAL_MINUTE_KEYS},
+                "timeout_minutes": TRIAL_TIMEOUT_MINUTES,
+            },
         ),
     ]
     return {

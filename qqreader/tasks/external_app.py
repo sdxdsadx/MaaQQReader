@@ -129,7 +129,10 @@ def _foreground(machine):
                      if "topResumedActivity" in line or "mResumedActivity" in line)
 
 
-def run_external_apps(client, machine, *, timeout_seconds=600):
+DEFAULT_EXTERNAL_APP_TIMEOUT_SECONDS = 5 * 60
+
+
+def run_external_apps(client, machine, *, timeout_seconds=DEFAULT_EXTERNAL_APP_TIMEOUT_SECONDS):
     deadline = time.monotonic() + timeout_seconds
     stamp = time.strftime("%Y%m%d_%H%M%S")
     evidence = Path(machine.screenshot_dir) / "external_apps" / stamp

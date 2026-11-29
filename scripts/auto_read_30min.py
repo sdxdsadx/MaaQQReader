@@ -1039,10 +1039,10 @@ def main() -> int:
                 "--task",
                 "ClaimOneReward",
                 "--timeout-minutes",
-                "10",
+                "4",
             ],
             cwd=str(ROOT),
-            timeout=12 * 60,
+            timeout=5 * 60,
             check=False,
         )
         if claim.returncode != 0:

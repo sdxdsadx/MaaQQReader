@@ -21,6 +21,29 @@
 
 ---
 
+## 2026-11-29 · 调优全链路任务超时、补齐子进程强控并增加广告无结算空转熔断
+
+**触发**：用户反馈 QQ 阅读自动化脚本在任务失败时往往空跑远超正常完成耗时；复核近期 150+ 次真实 `daily_*.json` 运行记录与 `runtime/logs/daily/ads_daily.log` 发现多项明显失配：外部应用正常仅 0.75–0.95 分钟却配 30–40 分钟超时；阅读正常 37.1–39.1 分钟却在失败时无超时强控跑至 73.7 分钟（且配置为 90 分钟）；游戏正常 23.0–26.6 分钟而失败超时空等 35.2–40.1 分钟；主广告正常中位 13.3 分钟（最大 26.6 分钟），但在 11-27/28/29 连续命中无二次计时邀请页 `AD_INVENTORY_UNAVAILABLE` 时外层空转 36 轮耗尽 31–45 分钟。
+
+| 任务/模块 | 现象 | 根因 | 修改 |
+| --- | --- | --- | --- |
+| 任务目录 / MFA / 配置文件 | 多项任务默认超时远超实机正常耗时，1 分钟试跑预设不缩减超时，动态规划缓冲偏大 | `task_catalog.py` / `configs/qqreader.example.*` / `loader.py` 沿用早期保守值（阅读 50–90m、听书 50m、游戏 35m、广告 45m、等级广告 30m、外部应用 30m、领奖 10m）；`apply_daily_preset(formal=False)` 与 MFA `1 分钟试跑` 未覆盖 `timeout_minutes` | 依据实机分布加合理余量统一收紧默认值：阅读 `43m`（2580s）、听书 `42m`（2520s）、游戏 `30m`（1800s）、主广告 `30m`（1800s）、等级广告 `15m`（900s，单条上限 `180s→120s`、每项最多 `12→6` 次）、外部应用 `5m`（300s）、领奖 `4m`（240s）；新增 `TRIAL_TIMEOUT_MINUTES = 6` 同步覆盖 GUI 与 MFA 1 分钟试跑并重建 `mfa/interface.json` / `mfa/resource/pipeline/qqreader.json`；动态计划超时缓冲收紧为听书/游戏 `missing+12`、阅读 `seg+8`；同步更新本机 `runtime/gui_tasks.json` 与 `configs/qqreader.local.json`（不入库，不动 `captcha` 段） |
+| `scripts/run_task.py` 超时强控与缺失导入 | 阅读/听书失败卡死可无限空跑（实机最高 73.7m）；广告超时分支触发时会因缺少 `os` / `EXIT_TIMEOUT` 抛 `NameError`；外部应用与等级广告超时退出码未统一映射为 `11` | `_run_reading_task` 与 `_run_legacy_task_in_resource` 未消费 `--timeout-minutes`；顶部遗漏导入 `os`、`EXIT_TIMEOUT`、`RewardCaptchaBlocked`；命令行缺省 `--timeout-minutes` 固定 30m 未读取配置或目录默认值 | 补齐缺失导入；新增 `_resolve_timeout_minutes`（CLI > `config.tasks` > 任务目录）与 `_kill_process_tree` / `_task_timeout_scope`；为 `_run_reading_task` 增加 `Popen + wait(timeout)` 整树强杀、为 `_run_legacy_task_in_resource` 增加定时看门狗（保持无超时直调时 `test_issue13_legacy_timeout.py` 契约不变）；将 `DailyExternalAppFlow` 的 `TimeoutError` 与 `DailyLevelAdFlow` 的 `LEVEL_TIMEOUT` 统一映射为 `EXIT_TIMEOUT (11)` 并记录 `outcome=TIMEOUT`；给 `DailyAdFlow` 透传 `--ad-timeout-minutes` |
+| `scripts/mvp_daily.py` 广告空转熔断 | 广告库只下发无二次计时邀请页时，外层仍逐轮拉起 36 次子进程空跑 31–45 分钟；单轮子进程超时长达 480s（8 分钟） | `step_ads` 仅对 `rc in (2, 3, 5, 23)` 短路，未对连续 `AD_INVENTORY_UNAVAILABLE` 或连续单轮超时设熔断；`_decode_console` 对测试桩 `str` 输出不兼容 | 新增 `AD_ROUND_TIMEOUT_SECONDS = 270`（4.5m）、`AD_INVENTORY_CONSECUTIVE_LIMIT = 3`（连续 3 轮无增长且返回 `AD_INVENTORY_UNAVAILABLE` 即提前结束并返回 `ok=False, rc=4`，普通干广告仍正常重试）、`AD_ROUND_TIMEOUT_CONSECUTIVE_LIMIT = 2` 与整段总超时 `--ad-timeout-minutes`（默认 `30.0`）；兼容 `bytes`/`str` 控制台输出（顺带修复 4 项 `test_daily_20261109.py` 旧失败） |
+| `scripts/daily_all.py` / `scripts/auto_read_30min.py` | `daily_all.py` 对所有任务硬编码 `--timeout-minutes 40`，连 50 秒完成的外部应用也给 40 分钟；`auto_read_30min.py` 内置领奖超时 10–12 分钟 | 缺少按任务映射超时的函数 | `daily_all.py` 新增 `task_timeout_minutes()` 按任务及 `--game-minutes`/`--minutes` 动态给超时；`auto_read_30min.py` 领奖子调用收紧至 `4m / 5m` |
+
+**改动文件**：`qqreader/gui/task_catalog.py`、`qqreader/mfa/interface.py`、`qqreader/gui/dynamic_plan.py`、`qqreader/config/loader.py`、`qqreader/tasks/ad.py`、`qqreader/tasks/level_ad.py`、`qqreader/tasks/external_app.py`、`scripts/run_task.py`、`scripts/mvp_daily.py`、`scripts/daily_all.py`、`scripts/auto_read_30min.py`、`configs/qqreader.example.json`、`configs/qqreader.example.yaml`、`mfa/interface.json`、`mfa/resource/pipeline/qqreader.json`、`docs/tasks.md`、`tests/test_timeout_tuning_20261129.py`（新增 14 项回归）、`tests/test_gui_task_catalog.py`、`tests/test_config.py`、`CHANGELOG.md`；本机未入库文件同步更新 `runtime/gui_tasks.json`、`configs/qqreader.local.json`。
+**验证**：
+- 定向 15 个测试文件（含新增 `tests/test_timeout_tuning_20261129.py` 14 项及 `test_mfa_interface.py`、`test_issue13_legacy_timeout.py`、`test_daily_20261109.py`、`test_extra_tasks_20261029.py` 等）：183 passed, 1 skipped, 0 failed；
+- `scripts/build_mfa_interface.py --check` 返回 0；本机 `configs/qqreader.local.json` 与 `runtime/gui_tasks.json` 回读校验通过；
+- 全量 `pytest tests -q`：1147 passed, 14 failed, 6 skipped（基线 20 失败 → 降至 14 失败，新增失败 0，修复 6 项既有失败；剩余 14 项均为既有历史用例）；
+- 实机：未实机验证（未启动模拟器或跑每日批次）。
+**未覆盖 / 遗留**：未在 MuMu 实机验证超时触发与 1 分钟试跑；`D:\GameFlow\config\workflow.json` 外层步骤 `run_qq_reader_daily` 仍为 `18000s`（5h），按仓库规则未改动 GameFlow 调度配置；14 项既有历史测试失败待后续专项清理。
+**分支**：`antigravity/tune-timeouts-20261129`
+**回滚**：`git revert <commit>`（本机 `runtime/gui_tasks.json` 与 `configs/qqreader.local.json` 按上表原值恢复）。
+
+---
+
 ## 2026-11-28 · 仓库整理、双线合并、AI 快速上手提示词与 Windows 整合包发布
 
 **触发**：用户要求整理本地 QQ 阅读自动化脚本、打包并上传到 GitHub 仓库 `sdxdsadx/MaaQQReader`，并配置快速上手提示词降低新用户部署门槛。
