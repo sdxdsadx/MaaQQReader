@@ -75,6 +75,7 @@ def build_run_task_command(
     for key in (
         "duration_minutes",
         "minutes",
+        "max_daily_minutes",
         "timeout_minutes",
         "max_steps",
     ):
@@ -94,6 +95,8 @@ def build_run_task_command(
             command.extend((flag, text))
     if values.get("first_book_fallback") is False:
         command.append("--no-first-book-fallback")
+    if values.get("force_any_day") is True:
+        command.append("--force")
     if quiet:
         command.append("--quiet")
     return tuple(command)
@@ -121,6 +124,31 @@ def build_handoff_command(
         next_task,
         "--handoff-report",
         str(report_path),
+    )
+
+
+def build_daily_coins_check_command(
+    python_executable: str,
+    repo_root: Path,
+    config_path: Path,
+    report_path: Path,
+    *,
+    threshold: int = 150,
+    python_args: Sequence[str] = (),
+) -> Tuple[str, ...]:
+    """构造每日终局「今日已获赠币」确认命令。"""
+    command = build_run_task_command(
+        python_executable,
+        repo_root,
+        config_path,
+        "DailyCoinsCheck",
+        python_args=python_args,
+    )
+    return command + (
+        "--coins-report",
+        str(report_path),
+        "--coins-threshold",
+        str(int(threshold)),
     )
 
 

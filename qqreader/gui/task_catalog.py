@@ -276,7 +276,7 @@ DEFAULT_TASK_CATALOG: Tuple[TaskSpec, ...] = (
                 step=1.0,
                 unit="分钟",
             ),
-            _timeout_field(30),
+            _timeout_field(36),
         ),
     ),
     TaskSpec(
@@ -310,6 +310,55 @@ DEFAULT_TASK_CATALOG: Tuple[TaskSpec, ...] = (
         fields=(_count_field(1, maximum=1), _timeout_field(15)),
     ),
     TaskSpec(
+        key="SundayLotteryFlow",
+        name="周日固定转盘抽奖",
+        group="每周任务",
+        legacy_name="07 周日固定转盘抽奖（签满7天×2+听书满5天×1）",
+        entry="SundayLotteryFlow",
+        default_enabled=True,
+        description="仅在周日业务日运行：底部抽奖回馈区完成每周5天听书（×1）与本周签满7天（×2），严禁触碰本月签满10天与连续签到180天。",
+        fields=(
+            _count_field(1, maximum=1),
+            _timeout_field(5),
+            TaskSettingField(
+                key="force_any_day",
+                label="非周日也执行",
+                kind="bool",
+                default=False,
+                help="默认关闭（周一至周六自动跳过）；勾选后用于探测或手动核验。",
+            ),
+        ),
+    ),
+    TaskSpec(
+        key="WeeklyReadingFlow",
+        name="每周阅读600分钟",
+        group="每周任务",
+        legacy_name="08 每周阅读600分钟（智能补读+领100赠币）",
+        entry="WeeklyReadingFlow",
+        default_enabled=True,
+        description="读取福利页每周阅读600分钟剩余时长，按本周剩余天数智能分摊补读并复核进展或领取+100赠币。",
+        fields=(
+            _count_field(1, maximum=1),
+            TaskSettingField(
+                key="max_daily_minutes",
+                label="单日补读上限",
+                kind="float",
+                default=75.0,
+                minimum=1.0,
+                maximum=240.0,
+                step=5.0,
+                unit="分钟",
+                help="避免单日耗时过长撞到外层硬超时。",
+            ),
+            _timeout_field(90),
+            _book_title_field(
+                "宇智波",
+                "小说书名",
+                "书架上可见的书名关键词，多个用 / 分隔；默认与每日阅读一致。",
+            ),
+        ),
+    ),
+    TaskSpec(
         key="ClaimOneReward",
         name="重新检查阅读奖励",
         group="奖励领取",
@@ -337,6 +386,8 @@ FORMAL_PRESET_KEYS = frozenset(
         "DailyAdFlow",
         "DailyLevelAdFlow",
         "DailyExternalAppFlow",
+        "SundayLotteryFlow",
+        "WeeklyReadingFlow",
     }
 )
 TRIAL_PRESET_KEYS = frozenset(

@@ -55,7 +55,7 @@ def test_catalog_and_module_timeout_defaults_are_tightened() -> None:
     expected = {
         "DailyReadingFlow": 43.0,
         "DailyAudiobookFlow": 42.0,
-        "DailyGameFlow": 30.0,
+        "DailyGameFlow": 36.0,
         "DailyAdFlow": 30.0,
         "DailyLevelAdFlow": 15.0,
         "DailyExternalAppFlow": 5.0,
@@ -71,7 +71,7 @@ def test_catalog_and_module_timeout_defaults_are_tightened() -> None:
     assert MAX_LEVEL_AD_ATTEMPTS == 6
     assert DEFAULT_EXTERNAL_APP_TIMEOUT_SECONDS == 5 * 60
     assert default_config().task("DailyAdFlow").timeout_seconds == 1800
-    assert default_config().task("DailyGameFlow").timeout_seconds == 1800
+    assert default_config().task("DailyGameFlow").timeout_seconds == 2160
 
 
 def test_example_configs_match_tuned_timeouts() -> None:
@@ -79,7 +79,7 @@ def test_example_configs_match_tuned_timeouts() -> None:
         "DailyReadingFlow": 2580,
         "DailyAudiobookFlow": 2520,
         "DailyAdFlow": 1800,
-        "DailyGameFlow": 1800,
+        "DailyGameFlow": 2160,
         "DailyLevelAdFlow": 900,
         "DailyExternalAppFlow": 300,
     }
@@ -102,7 +102,7 @@ def test_trial_preset_scales_timeout_down_in_gui_and_mfa() -> None:
     apply_daily_preset(settings, formal=True)
     assert settings["DailyReadingFlow"].values["timeout_minutes"] == 43
     assert settings["DailyAudiobookFlow"].values["timeout_minutes"] == 42
-    assert settings["DailyGameFlow"].values["timeout_minutes"] == 30
+    assert settings["DailyGameFlow"].values["timeout_minutes"] == 36
     assert settings["DailyAdFlow"].values["timeout_minutes"] == 30
     assert settings["DailyLevelAdFlow"].values["timeout_minutes"] == 15
     assert settings["DailyExternalAppFlow"].values["timeout_minutes"] == 5
@@ -138,8 +138,8 @@ def test_dynamic_plan_uses_tighter_timeout_buffers() -> None:
 def test_daily_all_assigns_per_task_timeouts() -> None:
     assert daily_all.task_timeout_minutes("DailyReadingFlow", ["--minutes", "35"]) == 43.0
     assert daily_all.task_timeout_minutes("DailyAudiobookFlow", ["--minutes", "35"]) == 42.0
-    assert daily_all.task_timeout_minutes("DailyGameFlow", ["--duration-minutes", "22"]) == 28.0
-    assert daily_all.task_timeout_minutes("DailyGameFlow", ["--duration-minutes", "25"]) == 31.0
+    assert daily_all.task_timeout_minutes("DailyGameFlow", ["--duration-minutes", "22"]) == 36.0
+    assert daily_all.task_timeout_minutes("DailyGameFlow", ["--duration-minutes", "25"]) == 39.0
     assert daily_all.task_timeout_minutes("DailyAdFlow", []) == 30.0
     assert daily_all.task_timeout_minutes("DailyLevelAdFlow", []) == 15.0
     assert daily_all.task_timeout_minutes("DailyExternalAppFlow", []) == 5.0

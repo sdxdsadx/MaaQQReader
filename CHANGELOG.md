@@ -21,6 +21,167 @@
 
 ---
 
+## 2026-12-23 · 日常巡检实机修复（福利页/等级页「完成小视频任务·去完成」文案·阅读页自动恢复退避·16周年书城子页导航）
+
+**触发**：2026-12-23 AUTO-MAS 12:00 日常巡检及补跑实机流水（`daily_20261223_080115_092f327d.json`、`daily_20261223_124644_fe92000c.json`、`daily_20261223_144004_e6198916.json`、`nav_20261223_171145_388603_unknown_page`、`auto_read.log`）。
+
+| 任务/模块 | 现象 | 根因 | 修改 |
+| --- | --- | --- | --- |
+| `scripts/mvp_ad_flow.py` | `DailyAdFlow` 失败，提示找不到「立即观看」 | QQ 阅读福利页将视频卡片文案改版为「完成小视频任务领好礼 / 去完成」，顶部限时任务行也有同名「去完成」按钮 | `WELFARE_KEYS` 新增 `完成小视频任务领好礼`；新增 `WATCH_ROW_ANCHORS` 与行锚定 `find_watch_button(rows)`，仅在视频行上下界内识别「立即观看 / 去完成」并忽略顶部限时任务行 |
+| `qqreader/tasks/level_ad.py` | `DailyLevelAdFlow` 失败（`LEVEL_ROW_UNVERIFIED`） | 等级页积分行文案改为「完成小视频任务，+5积分 / 去完成」 | `level_row()` 匹配 `(?:看小视频\|完成小视频任务).*[+＋]\s*5\s*积分`，`level_row_button()` 同时接受「看小视频 / 去完成」 |
+| `scripts/auto_read_30min.py` | `WeeklyReadingFlow` 进入正文后两次跳入 `BookRewardFlutterActivity`，随后 31 分钟反复 `Maa 状态码 4000` 超时失败 | 缺 Pillow 时 `enable_auto_read()` 仍盲点底部区域误触浮层；`recover_reader_page()` 与 `record_page_evidence()` 在 `BookRewardFlutterActivity` 阻塞截屏时仍直接调 Maa `screencap` | `_win_capture()` 不可用时 `enable_auto_read()` 直接跳过盲点回退主动翻页；`recover_reader_page()` 遇 `BookRewardFlutterActivity` 且不可截屏时先按 `BACK` / `return_to_capturable()` 退避；`record_page_evidence()` 在 `_adb_path` 存在且 `not capture_available()` 时跳过二次截图 |
+| `qqreader/maa/adb.py` | 重跑 `WeeklyReadingFlow` 在 `ensure_reward_page()` 阶段冷启后仍卡 `Maa 状态码 4000` | 上轮在 `ReaderPageActivity`（`FLAG_SECURE`）中断后，`ensure_capture_ready()` 直接 `force-stop + monkey`，QQ 阅读冷启后仍自动恢复阅读页形成死循环 | `current_focus()` 同时收集 `mCurrentFocus` / `mFocusedApp`；`ensure_capture_ready()` 若确认前台为 `ReaderPageActivity` 或 `BookRewardFlutterActivity`，先按 `keyevent 4` 最多 3 次退出到可截图书架再视情况重启 App |
+| `qqreader/reward/nav.py` | `WeeklyReadingFlow` 连续 12 步停在 `未知页`（`nav_20261223_171145_388603_unknown_page`） | QQ 阅读默认进入书城「16周年 山海奇缘」活动子页（顶栏「同人 / 女生 / 出版 / 听书 / 免费」），`_BOOKSTORE_MARKERS` 仅命中「女生」（1<2） | `_BOOKSTORE_MARKERS` 新增 `同人`、`出版`、`听书`、`免费`，并与底栏 `书架/书城/发现/我的` 组合统一点击底部「书架」tab 返回 |
+
+**改动文件**：`scripts/mvp_ad_flow.py`、`qqreader/tasks/level_ad.py`、`scripts/auto_read_30min.py`、`qqreader/maa/adb.py`、`qqreader/reward/nav.py`、`tests/test_qqr_ad_ui_copy_20261223.py`、`CHANGELOG.md`（另 AUTO-MAS 调度配置 `D:\AUTO-MAS-runtime-v5.8.0\portable\config\scripts.yaml` 将 QQ 阅读 `Run.RunTimeLimit` 由 60 调为 120，已备份 `scripts.yaml.bak_20261223`）。
+**验证**：
+- 5 个待改源码均已先备份至对话 scratch `backup_20261223/` 目录；
+- 定向回归 `pytest tests/test_qqr_ad_ui_copy_20261223.py tests/test_reward_nav_diag_20261211.py tests/test_maa_adb.py tests/test_reading_interruptions.py tests/test_code_optimizations_20261222.py`：`53 passed`（新增 7 项回归全部通过）；
+- 全量实机补跑（经 AUTO-MAS `c9f34e4d` -> `qqreader.gui --run-daily --exit-after-run`）：
+  - `DailyAdFlow`：`12:46:44`–`13:09:57` 成功（12/12，`DailyAdFlow_20261223_130957_530458.json`）；
+  - `DailyLevelAdFlow`：`14:40:04`–`14:41:59` 成功（赠币+积分两行均确认，`DailyLevelAdFlow_20261223_144159_215239.json`）；
+  - `WeeklyReadingFlow`（`taskId: e57babf2-ae08-480c-a402-839f3345189c`，`daily_20261223_181029_b313b310.json`）：`18:10:29`–`18:58:13` 成功（`本周阅读推进已实证：357 → 310 分钟，减少 47 分钟`，`MuMu 实例 4 已确认关闭`，`AUTOMAS_NATIVE_OK qqreader`）。
+**未覆盖 / 遗留**：本次未触摸任何锁定滑块验证码文件；`DailyLevelAdFlow` 在 `13:10` 曾遇第三方直播/商品落地页 3 次退出未回页失败，属广告素材随机性；全量 `pytest` 历史基线仍余 Batch 3 记录的 6 项无关旧失败（本轮后已复跑确认无新增失败）。
+**分支**：`antigravity/tune-timeouts-20261129`（未提交、未推送、未合并）
+**回滚**：对照 `C:\Users\ws\.gemini\antigravity\brain\2418a823-8ba7-4a39-b4a5-1d88a44de0db\scratch\backup_20261223\` 逐文件恢复（新增文件 `tests/test_qqr_ad_ui_copy_20261223.py` 可直接移除）。
+
+---
+
+## 2026-12-23 · 第 3 批备份后修复（截图重连 311s 挂死·缺失游戏行快败·OCR 失败去重截屏·基线单测 7→6）
+
+**触发**：复盘 2026-12-23 早间真实批次（`daily_20261223_124644_fe92000c.json`、`daily_20261223_144004_e6198916.json`、`auto_read.log`）与昨日 5 分钟实机轮（`DailyGameFlow` 底部缺失任务行后空转超时）。
+
+| 任务/模块 | 现象 | 根因 | 修改 |
+| --- | --- | --- | --- |
+| `qqreader/maa/ctypes_client.py` | 单次 `screencap()` 遇 `FLAG_SECURE` / 4000 挂死约 311 秒（5 分 11 秒），`auto_read.log` 连续 6 次拖满 31 分钟 | `CtypesMaaClient.screencap()` 在 3 次重试里每次都调用 `ensure_capture_ready(..., timeout=30.0)` 反复执行 `force-stop` + `monkey` + 30s 探测 | 仅在 `attempt == 0` 调用 `ensure_capture_ready()`；后续重试仅等待（`1.0s` / `2.0s`），保留原错误信息与 3 次重试次数 |
+| `qqreader/tasks/common.py`、`qqreader/tasks/game.py` | 奖励页已无「玩游戏领赠币」在线时长行（仅剩「游戏任意充值领赠币 +70赠币」与底部标记）时，安全拒点后空转 12–30 分钟直至超时 | `_open_game_row()` 滑至 `_max_entry_scrolls` 后无缺失快败判据，`health_fatal_errors()` 也无对应致命条件 | `common.py::health_fatal_errors()` 新增 `game_entry_missing`；`game.py::_open_game_row()` 在滑到底部、未见目标行且连续 2 帧命中底部标记（`抽奖回馈` / `回到顶部` / `游戏任意充值`）时置 `game_entry_missing=True` 快败，见到目标行或按钮时清零计数 |
+| `scripts/auto_read_30min.py` | `recover_reader_page()` 在 `ocr_boxes()` 刚因截图失败返回空列表后，紧接调用 `record_page_evidence()` 再触发第二次耗时 `screencap()` | `record_page_evidence()` 无跳过截图参数，且未复用 `ocr_boxes()` 刚捕获的截图失败状态（保留外部 16:04:00 合入的无 PIL 跳过盲点、`BookRewardFlutterActivity` 返回与 `capture_available()` 守卫） | 新增 `_LAST_OCR_CAPTURE_FAILED` 标记、`record_page_evidence(..., save_screenshot=True)` 参数，并在 `recover_reader_page()` 中传 `save_screenshot=not _LAST_OCR_CAPTURE_FAILED` |
+| `tests/test_daily_20261110.py`、`tests/test_code_optimizations_20261222.py` | `test_today_optional_external_failure_is_a_warning_not_the_missing_task` 因读取已删除的 `daily_20261110_074956_4d84e893.json` 报 `FileNotFoundError` | 单元测试硬依赖已被清理的 gitignored 运行记录 | 改为在临时目录构造真实 `DailyFlowRun` / `FlowStepSnapshot` 调用 `reconcile_run()` 验证相同断言；在 `test_code_optimizations_20261222.py` 新增 4 项 Batch 3 回归（17→21 项） |
+
+**改动文件**：`qqreader/maa/ctypes_client.py`、`qqreader/tasks/common.py`、`qqreader/tasks/game.py`、`scripts/auto_read_30min.py`、`tests/test_daily_20261110.py`、`tests/test_code_optimizations_20261222.py`、`CHANGELOG.md`。
+**验证**：
+- 改前 7 个待改文件已备份至 `C:\Users\ws\.gemini\antigravity\brain\6fb2ae4c-ff8c-4a36-bd5b-2f5882d940cf\scratch\backup_20261223_opt3\`（附 `MANIFEST.sha256.json`，仓库内零新增 `*.bak`）；
+- `py_compile` 全部 6 个修改 `.py` 文件退出码 `0`；
+- 定向回归 `pytest tests/test_code_optimizations_20261222.py tests/test_qqr_ad_ui_copy_20261223.py tests/test_reading_interruptions.py tests/test_daily_popups.py tests/test_qqr39_agreement_modal.py tests/test_daily_20261110.py tests/test_weekly_reading_and_sunday_lottery_20261222.py -v`：**`109 passed`**（1.80s）；
+- 全量 `pytest tests -q --tb=line`：**`1298 passed, 6 failed, 6 skipped`**（`1310` 项，耗时 61s，失败数由 **`7` 降至 `6`**，新增失败 `0`）；
+- 实机状态：未另启实机验证，因 MuMu 实例 4 当时正运行并行真实日常 `qqreader.gui --run-daily` → `WeeklyReadingFlow --max-daily-minutes 75`（PID `101392` / `99388`，日志 `gui_WeeklyReadingFlow_20261223_160508.log`），严格只读未干扰；
+- `git status --short` / `git diff --name-only` 确认未触碰任何锁定滑块文件（`scripts/live_captcha_auto.py` 与 `scripts/run_task.py` 为此前既有未提交变更）。
+**未覆盖 / 遗留**：剩余 6 项历史基线失败未改（2 项锁定滑块相关 `test_issue15_reward_nav.py`、3 项旧 40s/直播退出序列断言、1 项 `test_issue2_offerwall.py`）；本次未在实机上新触发 `game_entry_missing`、`screencap()` 单次 `ensure_capture_ready` 重试及 `_LAST_OCR_CAPTURE_FAILED` 分支（均由单元测试覆盖）。
+**分支**：`antigravity/tune-timeouts-20261129`（基线 HEAD `62436ba`，未提交、未推送、未合并）
+**回滚**：对照 `C:\Users\ws\.gemini\antigravity\brain\6fb2ae4c-ff8c-4a36-bd5b-2f5882d940cf\scratch\backup_20261223_opt3\` 及 `MANIFEST.sha256.json` 逐文件覆盖恢复。
+
+---
+
+## 2026-12-22 · 第 2 批备份后修复（弹窗重试上限·MuMu 非阻塞启动·共享福利页辅助·基线单测 13→7）与最短实机验证
+
+**触发**：用户要求「请继续修复，请实际跑一轮最短验证」，并结合上一轮实机观察到的 `MuMuManager launch -Wait` 子进程继承句柄挂死现象与剩余 13 项基线失败单测。
+
+| 任务/模块 | 现象 | 根因 | 修改 |
+| --- | --- | --- | --- |
+| `qqreader/tasks/game.py` | 每日弹窗连点 3 次仍不关时，`test_game_stops_retapping_popup_that_does_not_close` 实测被重复点击 27 次并写入 `nav_diag/` | `_dismiss_blocking_popup()` 在 `taps >= self._max_popup_taps` 时返回 `None`，落入后续 `goto_reward_page()` 继续关同一弹窗 | 达到上限后改为直接返回 `StepResult(..., progress=False)` 阻止重复点击与无关导航诊断 |
+| `qqreader/maa/emulator.py`、`qqreader/gui/app.py` | `MuMuManager.exe control -v 4 launch` 等待退出时因 `MuMuNxDevice.exe` 继承句柄而挂死（实测 >120s） | `subprocess.run` / `Popen(stdout=PIPE)` 持续等待子进程释放管道句柄 | `launch_instance()` 在默认 `runner is subprocess.run` 时改用 `Popen(stdin/stdout/stderr=DEVNULL, close_fds=True)` + `wait(timeout=15)`（保留自定义 `runner` 测试桩路径）；GUI `_start_process()` 新增 `capture_output` 参数并在 `_launch_environment()` 对 MuMu 启动命令传 `capture_output=False` |
+| `scripts/win_capture.py`、`scripts/auto_read_30min.py` | 缺少 Pillow 的 `.venv` 导入 `win_capture` 即报 `ModuleNotFoundError: No module named 'PIL'`，连带导致 `WindowHandleTests` 失败；后续 5m 实机轮发现 `auto_read_30min.py` 进书后因 `grab_emulator()` 内抛 `ModuleNotFoundError` 秒退 `exit=1` | `win_capture.py` 顶层无条件导入 `PIL`；改为函数内惰性导入后，`auto_read_30min._win_capture()` 原本依赖 `import win_capture` 抛 `ImportError` 降级的假设失效 | `win_capture.py` 顶层改为 `TYPE_CHECKING` 注解并将 `ImageGrab`/`ImageChops` 下沉至函数内；`auto_read_30min.py::_win_capture()` 在返回前显式校验 `from PIL import ImageChops, ImageGrab` 并加单次告警标志 `_WIN_CAPTURE_WARNED`（缺 Pillow 时优雅返回 `None` 回退主动翻页） |
+| `qqreader/reward/nav.py`、`weekly_reading.py`、`sunday_lottery.py`、`audiobook_reward.py`、`scripts/run_maa_ad.py` | 福利页冷启重试、非致命截图存证与 `QQ_MEDIA_STATE_RE` 在多模块重复定义 | 缺少共享辅助函数与导出常量 | `nav.py` 新增 `ensure_reward_page()` 与 `save_screenshot_safe()` 并由 `weekly_reading.py`/`sunday_lottery.py` 复用；`audiobook_reward.py` 导出 `QQ_MEDIA_STATE_RE` 并由 `run_maa_ad.py` 优先导入（保留独立运行兜底） |
+| 3 个过期/跨日单测 | `test_ad_creative_skip_1124e.py` 因硬编码日期 `20261124` 读空；`test_gui_user_click_flow.py` 仍写死旧 5 任务集合且未注入 `_config`；`test_level_entry_cleanup_20261121.py` 缺少 1 帧点后确认读帧 | 历史测试未随日期固定、预设扩容与 `level_ad.py` 确认读帧同步（未删减断言） | 分别固定 `strftime("20261124")`、改为断言 `set(FORMAL_PRESET_KEYS)` 与注入 `default_config()`、补齐 1 帧 `[]` 确认读帧；并在 `test_code_optimizations_20261222.py` 新增 5 项回归 |
+
+**改动文件**：`qqreader/tasks/game.py`、`qqreader/maa/emulator.py`、`qqreader/gui/app.py`、`scripts/win_capture.py`、`scripts/auto_read_30min.py`、`qqreader/reward/nav.py`、`qqreader/tasks/weekly_reading.py`、`qqreader/tasks/sunday_lottery.py`、`qqreader/tasks/audiobook_reward.py`、`scripts/run_maa_ad.py`、`tests/test_ad_creative_skip_1124e.py`、`tests/test_gui_user_click_flow.py`、`tests/test_level_entry_cleanup_20261121.py`、`tests/test_code_optimizations_20261222.py`（12→17 项）、`CHANGELOG.md`。
+**验证**：
+- 改前 14 个待改文件已备份至 `C:\Users\ws\.gemini\antigravity\brain\6fb2ae4c-ff8c-4a36-bd5b-2f5882d940cf\scratch\backup_20261222_opt2\`（附 `MANIFEST.sha256.json`，仓库内零新增 `*.bak`）；
+- `py_compile` 全部改动/新增 `.py` 文件返回 `0`；
+- 全量 `pytest tests -q --tb=line`（补 `auto_read_30min.py` 前）：共收集 `1294` 项，**失败数由 `13` 降至 `7`**（`1281 passed, 7 failed, 6 skipped`，新增失败 `0`，两批累计修复 `9` 项既有红灯）；补 `auto_read_30min.py` 守卫后定向回归 `39 passed, 0 failed`（1.44s）；
+- 最短实机验证 + 全 8 项 5 分钟实机验证轮（MuMu 12 实例 4 `qq阅读`，无验证码、零配置/凭据污染）：
+  1. `emulator.launch_instance()` 实机 **`0.22–0.34s` 立即返回**（此前 `-Wait` 挂死 >120s），`15.2–18.9s` 就绪；
+  2. 首轮全 8 项（`23m01s`）：`DailyAudiobookFlow --minutes 5` `exit=0`（`341.4s`，`status=3000` 暂停+已领取确认）、`DailyExternalAppFlow` `exit=0`（`68.3s`，`大众点评:OPENED_ERROR_RETURNED`）、`DailyLevelAdFlow` `exit=0`（`16.7s`，coin/points 跳过）、`DailyAdFlow` `exit=0`（`0.7s`，当日凭据跳过）、`SundayLotteryFlow --force` `exit=0`（`17.5s`，两项白名单 `NOT_ELIGIBLE` 零误点）、7 次 `HandoffCheck` 全 `exit=0`（`READY/SHELF`）；`DailyGameFlow --duration-minutes 5` `exit=11`（`725.5s` 超时，截图实证今日「玩游戏领赠币」卡已完成移除，仅剩禁止点击的「游戏任意充值领赠币 +70赠币」，安全拒点）；
+  3. 修复 `auto_read_30min.py::_win_capture()` 后重跑 5m 阅读轮（`13m13s`）：`DailyReadingFlow --minutes 5` `exit=0`（`352.3s`，阅读奖励显示已领取）、`HandoffCheck` `exit=0`（`6.8s`）、`WeeklyReadingFlow --minutes 5` `exit=0`（`358.1s`，**`516 → 510 分钟`**，短时试跑未写去重凭据）；
+  4. 前后 `DailyCoinsCheck` 均 `174`（`PASSED`），`SHUTDOWN_OK=True`（残留 `MuMuNxDevice` PID `94288` 已清），`config_sha256`、`completed_today`、`weekly_completed` 与 `daily_success`（92/6）/`weekly_success`（0/0）完全一致。
+**未覆盖 / 遗留**：剩余 7 项历史基线失败未改（2 项锁定滑块相关 `test_issue15_reward_nav.py`、3 项旧 40s/退出序列断言、1 项 `test_issue2_offerwall.py`、1 项硬读取缺失历史文件 `daily_20261110_074956_4d84e893.json`）；本次 MuMu 实例 4 启动时 ADB 端口动态漂移至 `16513`，`configs/qqreader.local.json` 未改（仍为 `16512`）。
+**分支**：`antigravity/tune-timeouts-20261129`（未提交、未推送、未合并）
+**回滚**：对照 `C:\Users\ws\.gemini\antigravity\brain\6fb2ae4c-ff8c-4a36-bd5b-2f5882d940cf\scratch\backup_20261222_opt2\` 及 `MANIFEST.sha256.json` 逐文件覆盖恢复。
+
+---
+
+## 2026-12-22 · 备份后完成源码审查安全优化批次（验证码词表统一·CLI 现场保护·周任务接入·连接与 I/O 优化·GUI 健壮性）
+
+**触发**：用户审查当前源码并要求「先备份对应的模块之后再去修复」。
+
+| 任务/模块 | 现象 | 根因 | 修改 |
+| --- | --- | --- | --- |
+| `qqreader/page/captcha_markers.py`（新增）及 5 处引用 | 验证码关键词散落在 7 处且发生漂移（`handoff.py`、`blocking_popup.py`、`reading_reward.py`、`sunday_lottery.py` 缺少「请在下图依次点击」） | 缺少只读共享常量模块 | 新增 `CAPTCHA_MARKERS`、`has_captcha_text()`、`has_captcha_boxes()`，并由 `nav.py`、`handoff.py`、`blocking_popup.py`、`reading_reward.py`、`sunday_lottery.py` 统一复用（未触碰任何锁定滑块文件） |
+| `scripts/daily_all.py` | CLI 遇验证码阻塞仍无条件关停模拟器；默认 `plan` 漏接 `WeeklyReadingFlow` 与 `SundayLotteryFlow`；存在重复 `import os` | `main()` 的 `finally` 未判断 `EXIT_BLOCKED_BY_CAPTCHA`；周任务仅写入了超时表未加入 `plan` | 遇验证码返回 `EXIT_BLOCKED_BY_CAPTCHA` 且跳过 `shutdown_emulator` 保留现场；新增 `--skip-sunday-lottery` / `--skip-weekly-reading` 并接入 `plan`（周日门禁控制抽奖）；删除重复 `import os`（保留被 `test_daily_all_claim.py` 引用的辅助函数） |
+| `qqreader/tasks/sunday_lottery.py` | 「查看奖品」未跳转时会重复点击耗尽循环；中奖轮询未计入 OCR 耗时；导航后重复截屏 OCR | 缺少单次点击标志、真实时钟超时约束与首帧复用 | `_navigate_to_lottery_card` 增加 `view_prizes_clicked` 守卫（最多点 1 次后降级下滑）；`_execute_target_spins` 增加 `slept` + `time.monotonic()` 双超时约束并新增 `initial_boxes` 复用首帧 |
+| `qqreader/tasks/weekly_reading.py`、`scripts/run_task.py` | `WeeklyReadingFlow` 预检建连后立刻 `close()`，紧接着又重建第二个 `MaaClient` 冷连接 | 预检客户端未透传给 `run_weekly_reading()` | `run_weekly_reading()` 新增 `initial_client` 参数（复用已连接客户端，跳过重复 `connect()`）；`run_task.py` 预检通过后透传 `probe_client` 并在 `finally` 兜底 `close()` |
+| `qqreader/gui/app.py` | `_finish_serial()` 直接访问 `self._config` 导致 `test_qqr53_handoff.py` 3 项报错；封面截图后台线程退出主循环时抛未捕获 `RuntimeError` | 缺少 `getattr(self, "_config", None)` 保护；`after()` 仅捕获 `tk.TclError` | `_finish_serial()` 改用 `getattr(self, "_config", None)`；`_CoverCropDialog._capture.worker()` 改为捕获 `(tk.TclError, RuntimeError)` |
+| `qqreader/maa/ctypes_client.py`、`qqreader/maa/adb.py` | `CtypesMaaClient.close()` 未清理模块级 `_STATES` 且 `connect()` 中途失败未回收句柄；`adb.py` 使用 `time.time()` 算超时 | 缺少 `_state_key` 追踪与异常回滚；使用墙钟计时 | `close()` 移除 `_STATES` 对应条目并重置状态；`connect()` 异常时自动调 `close()`；`wait_for_boot()` 与 `ensure_capture_ready()` 改用 `time.monotonic()` |
+| `qqreader/daily_plan.py`、`scripts/mvp_daily.py`、`scripts/run_maa_ad.py`、`.gitignore` | 4 处重复原子写 JSON；`completed_today()` 全量读历史 JSON；`step_ads()` 每轮重写整份 `ads_daily.log`；听书看门狗静默吞异常；`.gitignore` 未忽略 `_agentcheck_*/`、`_verify_*/` | 历史增量演进堆积样板与 I/O 放大 | `daily_plan.py` 抽出 `_atomic_write_json()` 并增加文件名日期预过滤（保留 `biz_date ±1` 天、当日墙钟日期与无日期文件）；`step_ads()` 改单次清空后逐轮追加写入；`_audiobook_watchdog()` 改为节流 `WARN` 日志；`.gitignore` 补充 `_agentcheck_*/` 与 `_verify_*/` |
+
+**改动文件**：`qqreader/page/captcha_markers.py`（新增）、`qqreader/reward/nav.py`、`qqreader/runner/handoff.py`、`qqreader/page/blocking_popup.py`、`qqreader/tasks/reading_reward.py`、`qqreader/tasks/sunday_lottery.py`、`qqreader/tasks/weekly_reading.py`、`qqreader/gui/app.py`、`qqreader/maa/ctypes_client.py`、`qqreader/maa/adb.py`、`qqreader/daily_plan.py`、`scripts/daily_all.py`、`scripts/run_task.py`、`scripts/run_maa_ad.py`、`scripts/mvp_daily.py`、`.gitignore`、`tests/test_code_optimizations_20261222.py`（新增 12 项回归）、`CHANGELOG.md`。
+**验证**：
+- 改前 17 个待改文件已完整备份至 `C:\Users\ws\.gemini\antigravity\brain\6fb2ae4c-ff8c-4a36-bd5b-2f5882d940cf\scratch\backup_20261222_opt\`（附 `MANIFEST.sha256.json`，仓库内未新增任何 `*.bak`）；
+- `py_compile` 全部 16 个新增/修改 Python 文件返回 0；
+- 定向回归（9 个测试文件）：118 passed, 0 failed（含原红灯 `test_qqr53_handoff.py` 23/23 全绿）；
+- 全量 `pytest tests -q --tb=line`：失败数由 16 降至 13（新增失败 0；原 `app.py` 后台线程异常警告已消除）；
+- 实机：未实机验证（未启动模拟器）。
+**未覆盖 / 遗留**：其余 13 项历史遗留基线失败（`PIL` 缺失、旧 40s 广告断言、硬引用非入库本机文件等）与大文件拆分（`mvp_ad_flow.py` / `level_ad.py`）未在本次改动；未触碰任何锁定滑块验证码文件（`scripts/live_captcha_auto.py` 既有改动未动）。
+**分支**：`antigravity/tune-timeouts-20261129`（未提交、未推送、未合并）
+**回滚**：对照 `C:\Users\ws\.gemini\antigravity\brain\6fb2ae4c-ff8c-4a36-bd5b-2f5882d940cf\scratch\backup_20261222_opt\` 及 `MANIFEST.sha256.json` 逐文件覆盖恢复，并删除 `qqreader/page/captcha_markers.py` 与 `tests/test_code_optimizations_20261222.py`。
+
+---
+
+## 2026-12-22 · 新增每周阅读 600 分钟智能补读与周日固定轮盘抽奖（签满 7 天×2 + 听书满 5 天×1）
+
+**触发**：用户要求等待 2026-12-22 AUTO-MAS 日常 10/10 结束后，为 QQ 阅读脚本接入「每周阅读 600 分钟 +100 赠币」额度推进与「每周日固定转盘抽奖（签满 7 天 ×2、听书满 5 天 ×1）」。
+
+| 任务/模块 | 现象 | 根因 | 修改 |
+| --- | --- | --- | --- |
+| `qqreader/tasks/weekly_reading.py`（新增） | 现行 `DailyReadingFlow` 第 1 次 35 分钟领完日常奖即写入 `daily_success` 跳过第 2 次，每周仅累计约 256 分钟（周日仍缺 344 分钟），拿不到「每周阅读600分钟 +100赠币」 | 缺少周阅读进度解析、跨日配额分摊、集中追赶拆分、读后剩余分钟复核与周凭据落盘 | 新增 `parse_weekly_reading_row()`（仅限同行带解析，防串入上下卡）、`plan_weekly_reading_minutes()`（按业务日剩余天数动态分摊补读，默认单日上限 `75` 分钟、周日缓冲 `3` 分钟，支持显式 `--minutes` 试跑截断不写去重凭据）、`plan_weekly_burst_minutes()`、`split_burst_waves()`（按自然日 00:00 换日/换周计算剩余日常次数并把集中补读均匀拆分为 `<=75m` 多波）与 `run_weekly_reading()`（冷启动桌面自动 `start_app`、遇验证码立即抛 `RewardCaptchaBlocked`、读后同步刷新 3 次复核 `after_remaining < before_remaining` 或领满 `+100赠币` 反假绿） |
+| `scripts/run_weekly_burst.py`（新增）与计划任务 `QQReader-WeeklyBurst0030` | 用户希望利用凌晨集中时间段在 1~2 晚内追完除每日 35m 外的剩余周阅读额度，避免白天 AUTO-MAS 额外拉长 | 缺少独立于白天日常批次的凌晨多波追赶入口与周覆盖凭据 | 新增 `scripts/run_weekly_burst.py`（避开 `04:45~13:00` AUTO-MAS 窗口与运行中的 MuMu 0~3 游戏实例、每波读后复核 `after_remaining < before_remaining`、写 `WeeklyReadingBurstCovered_<YYYY-Www>.json` 免除 Mon–Sat 重复补读但不抑制周日领奖、并按当日 `06:00` 锚点写 `daily_success/WeeklyReadingFlow` 使白天跳过补读；遇验证码返回 `23` 且保留模拟器现场）；注册每日 `00:30` Windows 计划任务 `QQReader-WeeklyBurst0030`（`PT4H30M`、`IgnoreNew`、`StartWhenAvailable=False`，下次运行 `2026/12/23 0:30:30`） |
+| `qqreader/tasks/sunday_lottery.py`（新增） | 福利页底部 `抽奖回馈礼献不停` 含 4 行抽奖任务，未实现自动化；其中 `本月签满10天` 与 `连续签到180天` 禁止误点 | 2026-12-22 实机探测（`probe_20261222/`）确认两项白名单目标同处福利页底部 `抽奖回馈礼献不停` 8 宫格奖品卡内（无独立 H5 转盘页、无右下悬浮图标遮挡），且听书满 5 天未达标按钮文案为 `今日已听` / 上卡 `查看奖品` | 新增 `is_sunday_business_day()`（北京时间 04:00 业务日周日门禁）、`parse_audiobook_5d_row()`、`parse_checkin_7d_row()`（严格排除 `本月签满10天`/`连续签到180天`/`本周签满5天`，并按相邻抽奖行标题动态裁切垂直带且 `_right_button` 按距 `row_y` 最近排序防跨行借按钮）与 `run_sunday_lottery()`（仅执行 `audiobook_5d` ×1 与 `checkin_7d` ×2；`_navigate_to_lottery_card` 要求两行同时入视口且 `y<=1160` 或见 `回到顶部` 才停滑防周日只露出签满 7 天即提前停滑；冷启动自动 `start_app`、点击后见次数递减时额外等待跑马灯中奖弹窗收敛再复核防假绿；非周日跳过不连设备） |
+| `qqreader/daily_plan.py`、`task_catalog.py`、`commands.py`、`app.py`、`scripts/run_task.py`、`daily_all.py`、配置与 MFA | 任务目录、每日去重凭据、GUI/CLI/MFA 均未注册上述两项每周任务；且 16:22 复核发现若当天 `DailyCoinsThreshold > 150`（如实机已 `174`），`reconcile_run` 与 `gui._run_serial()` 会直接豁免/跳过未完成的周任务 | 缺少按 ISO 周去重的 `weekly_success/` 凭据通道、非周日串行跳过逻辑、对应 CLI 参数，以及 `DailyCoinsCheck` 豁免边界 | `DAILY_TASKS` 与 `FORMAL_PRESET_KEYS` 新增 `SundayLotteryFlow`（默认超时 `5m`）与 `WeeklyReadingFlow`（默认单日上限 `75m`、超时 `90m`）；`daily_plan.py` 新增 `WEEKLY_TASKS`、`iso_week_key()`、`weekly_completed()`、`write_weekly_success()` 及对应核验函数，并修正 `reconcile_run()` 禁止用日常赠币豁免未完成的 `WEEKLY_TASKS`；`gui/app.py::_run_serial()` 非周日自动跳过 `SundayLotteryFlow` 不报错，且在命中 `DailyCoinsThreshold > 150` 时仅跳过常规日常任务、继续执行未完成的 `WEEKLY_TASKS`（`_should_run_final_coins_check()` 同步忽略 `WEEKLY_TASKS`）；`commands.py`/`run_task.py` 支持 `--max-daily-minutes` 与 `--force`；重建 `mfa/interface.json` 与 `mfa/resource/pipeline/qqreader.json`（`--check` 通过）；同步更新 `configs/qqreader.example.{json,yaml}`、`configs/qqreader.local.json`（不动 `captcha` 段）、`runtime/gui_tasks.json` 与 `docs/tasks.md` |
+| AUTO-MAS `scripts.yaml` | `原生 · QQ阅读(General)`（`c9f34e4d-423e-42bc-bc41-6b2ba27ecddd`）原 `HardTimeLimit: 180` 分钟，叠加周阅读补读（~53–61m/日）极易撞 180m 硬杀线 | 未给周阅读补读预留外层硬超时余量 | 通过 AUTO-MAS 本地 HTTP API (`127.0.0.1:36163/api/scripts/update`) 将 `HardTimeLimit` 从 `180` 调至 `240` 并确认回读与 `scripts.yaml` 落盘一致（`RunTimeLimit: 60` 不变） |
+
+**改动文件**：`qqreader/tasks/weekly_reading.py`（新增）、`qqreader/tasks/sunday_lottery.py`（新增）、`scripts/run_weekly_burst.py`（新增）、`qqreader/daily_plan.py`、`qqreader/gui/task_catalog.py`、`qqreader/gui/commands.py`、`qqreader/gui/app.py`、`scripts/run_task.py`、`scripts/daily_all.py`、`configs/qqreader.example.json`、`configs/qqreader.example.yaml`、`mfa/interface.json`、`mfa/resource/pipeline/qqreader.json`、`docs/tasks.md`、`tests/test_gui_task_catalog.py`、`tests/test_daily_coins_success_20261205.py`、`tests/test_weekly_reading_and_sunday_lottery_20261222.py`（新增 21 项回归）、`CHANGELOG.md`；本机未入库文件同步更新 `configs/qqreader.local.json`（`captcha` 段未动）、`runtime/gui_tasks.json`、`D:\AUTO-MAS-runtime-v5.8.0\portable\config\scripts.yaml` 并注册 Windows 计划任务 `QQReader-WeeklyBurst0030`。
+**验证**：
+- `py_compile` 改动文件通过；`scripts/build_mfa_interface.py --check` 返回 0；
+- `scripts/run_weekly_burst.py --dry-run --force` 返回 0（`calendar_iso_week=2026-W52`、`today_daily_done=true`、`session_cap_minutes=210`、`running_game_vms=[]`）；
+- `QQReader-WeeklyBurst0030` 计划任务回读确认 `State=Ready`、`TriggerStart=2026-12-22T00:30:00+08:00`、`NextRunTime=2026/12/23 0:30:30`、`ExecLimit=PT4H30M`；
+- 定向回归（`test_weekly_reading_and_sunday_lottery_20261222.py` 21 项 + `test_daily_coins_success_20261205.py` 11 项 + `test_gui_task_catalog.py` 11 项 + `test_mfa_interface.py` 16 项 + `test_daily_plan_history.py` 8 项）：67 passed, 0 failed；
+- 全量 `pytest tests -q --tb=short` 与改动前基线逐项比对：`BASE_FAILS=16`, `CUR_FAILS=12`, **`NEW_FAILURES=0`**（1276 passed, 12 failed, 7 skipped，共 1295 项；注：首轮跑全量时 `test_forced_wrapper_stop_leaves_source_pipeline_byte_identical` 偶发抖动失败，随后单跑、配对跑及重跑全量均通过）；
+- 实机端到端（MuMu 12 实例 4，`127.0.0.1:16512`，AUTO-MAS 12:21:37 10/10 结束后执行）：
+  1. `SundayLotteryFlow` 默认周二门禁：`exit=0`（`0.4s`，`[outcome] SKIPPED` 非周日业务日跳过）；
+  2. `SundayLotteryFlow --force` 冷启动桌面实机识别：`exit=0`（`45.8s`，自动拉起 QQ 阅读进入底部 `抽奖回馈礼献不停`，精准识别 `每周5天听书30分钟:NOT_ELIGIBLE(0/1)` 与 `本周签满7天:NOT_ELIGIBLE(0/2)`，零误点 `本月签满10天`/`连续签到180天`，存证 `configs/runtime/screenshots/sunday_lottery_20261222_124634_*.png`）；
+  3. `WeeklyReadingFlow --minutes 3` 实机闭环：`exit=0`（`233.0s`，读取周阅读剩余 `527` 分钟 → 阅读《宇智波》3 分钟 → 福利页实证 `527 → 524` 分钟，存证 `weekly_reading_20261222_124719_before/after.png`，短时试跑未写 `daily_success`/`weekly_success`）；
+  4. 收尾已确认关闭 MuMu 实例 4（`shutdown_ok=true`，零残留进程），`configs/qqreader.local.json` 的 `captcha` 段与备份一致（`slider=slide` 未改动）。
+**未覆盖 / 遗留**：周日真实消耗 3 次抽奖（跑马灯中奖弹窗关闭与 `抽奖(0/2)→(1/2)→已抽奖`、`每周5天听书` 达标按钮文字）与每周阅读跨过 600 分钟真实领 `+100赠币` 分支当前仅由单元测试覆盖，待本周日（2026-12-27）自然批次实跑确认；工作区含 2026-12-01~18 既有未提交修改，按仓库规范未提交、未推送、未合并。
+**分支**：`antigravity/tune-timeouts-20261129`（未新开/切换分支，未提交、未推送）
+**回滚**：对照备份快照 `C:\Users\ws\.gemini\antigravity\brain\a244fac1-0031-462e-8032-5c3cb28ba624\scratch\backup_20261222\` 逐文件恢复（含 `scripts.yaml` 的 `HardTimeLimit: 180`），并删除两个新任务模块与新测试文件。
+
+---
+
+## 2026-12-18 · 根治每日听书 ADB 端口分裂、书架跨屏选书误入福利页、35 分钟断流与领奖滚动假阴性
+
+**触发**：用户反馈 QQ 阅读自动听书持续失败；核查 2026-12-11 / 12-17 / 12-18 批次日志与 `configs/runtime/logs/maafw.log`，以及 21:24 / 21:38 / 22:24 三轮 MuMu 12 实例 4（`127.0.0.1:16512`）实机复现现场。
+
+| 任务/模块 | 现象 | 根因 | 修改 |
+| --- | --- | --- | --- |
+| `scripts/run_maa_ad.py`（ADB / 看门狗） | 12-17 与 12-18 连续两次在启动 2s 内报 `MAA controller connection failed: 4000`；播放页期间若中途暂停无感知；MuMu 12 浮层 `app.lawnchair/...AddItemActivity` 会遮挡 `mCurrentFocus` | `_ensure_adb_online()` 硬设 `ANDROID_ADB_SERVER_PORT=5038` 与外层 5037 daemon 分裂抢占 `127.0.0.1:16512`，且连接无重试与 `sys.boot_completed` 等待；看门狗未穿透 `Window #` 浮层检测 `QRAudioFlutterActivity` | 移除 5038 环境变量覆盖，统一复用 5037 daemon，增加 `disconnect/connect` + `sys.boot_completed=1` 轮询与 `_connect_controller_with_retry(retries=3)`；新增 20s ADB 保活 + MediaSession（包边界正则 `_QQ_MEDIA_STATE_RE`）看门狗与 `_is_audiobook_playing_foreground()`，确认在 `ReaderPageActivity`/`QRAudioFlutterActivity` 且 `state in (1,2)` 时发送幂等 `KEYCODE_MEDIA_PLAY(126)` 恢复 |
+| `scripts/run_task.py`（书架滚动与运行时覆盖） | 新加两本书把《全职法师》挤到第 3 行被底栏裁切时，`AudiobookFindBook` 未命中直接跳到 `AudiobookOpenFirstShelfBook`，实机点 `[290, 180]` 误入本周阅读福利页并超时 `status=4000`；结尾盲点 `[360, 1080]` 易误触发重播 | 无跨屏向下滚动节点；`AudiobookOpenFirstShelfBook` 沿用失效固定坐标 `[290, 180]`（当前 UI 对应顶部福利横幅） | 不改仓库外受测锁定的 `qq_reader_trial.json` 原件，而在 `_apply_audiobook_runtime_overrides()` 临时运行资源包注入有界节点 `AudiobookScrollShelf`（`max_hit=3`），限定 `AudiobookFindBook` ROI `[0, 120, 720, 1070]`，并将 `AudiobookOpenFirstShelfBook` 改为 OCR 匹配真实书籍进度 `\d+章/\d+章|未读`（`roi=[0, 420, 720, 770]`，`target_offset=[0, -150, 0, 0]`）；`AudiobookPauseAfterTrial` 改为幂等 `ClickKey 127`；开播前调 `_prepare_audiobook_shelf()` 做 `READY`/验证码预检；≥25 分钟非超时子流程失败时仍尝试兜底停播领奖 |
+| `qqreader/reward/nav.py` / `qqreader/tasks/audiobook_reward.py` | 1）下滑找书后退回书架时顶部领币卡滚出视野，导航误判 `未知页` 耗时 30s；2）福利页顶部的「本周签满5天+优惠券x2」误命中 `_BOTTOM_REWARD_MARKERS("本周签满")`，导致 `claim_audiobook_rewards` 在顶部连向上滑 12 次停在 164 币；3）`_QQ_MEDIA_STATE_RE` 跨包匹配其他播放器，暂停未重试；4）贴底裁切听书行未轻推 | `nav.py` 未识别无顶部入口卡的已滚动书架；`audiobook_reward.py` 底部关键词过宽且未排除 `at_top` | `nav.py` 新增 `_is_scrolled_shelf()`（识别左上角「书架」+ `\d+章/\d+章`/底栏）并在 `goto_reward_page_result` 最多上滑 3 次回顶（实机实现零 `nav_diag` 一次直达）；`audiobook_reward.py` 收紧 `_BOTTOM_REWARD_MARKERS` 为精确尾部标记并强制 `not at_top`，补全 `_QQ_MEDIA_STATE_RE` 边界、3 次幂等暂停重试、12 步双向滚动与贴底行轻推、`audiobook_reward_*_before/after.png` 非致命存证 |
+| `qqreader/daily_plan.py` / `scripts/run_task.py` | 独立运行 `DailyAudiobookFlow` 或 `ClaimAudiobookReward` 领奖确认后不落盘完成凭据，导致同日复跑不会幂等跳过 | 缺少 `verified_audiobook_receipt()` 校验，且两入口未调用 `write_success()` | `daily_plan.py` 新增 `verified_audiobook_receipt()` 接入 `completed_today()`；`run_task.py` 新增 `_record_audiobook_success()`，在 `DailyAudiobookFlow`（`>=30m`）及 `ClaimAudiobookReward` 确认已领后落盘 `records/daily_success/DailyAudiobookFlow_*.json` |
+
+**改动文件**：`scripts/run_maa_ad.py`、`scripts/run_task.py`、`qqreader/tasks/audiobook_reward.py`、`qqreader/reward/nav.py`、`qqreader/daily_plan.py`、`tests/test_audiobook_stability_20261218.py`（新增 14 项单元测试）、`CHANGELOG.md`。
+**验证**：
+- `py_compile` 检查 6 个文件通过；`pytest tests/test_audiobook_stability_20261218.py -v`：14 passed；
+- 定向 12 个听书与任务主链测试文件：110 passed, 0 failed；
+- 全量 `pytest tests -q --tb=no`：与 `_agentcheck_20261211/compare.log` 历史基线对比 `new_failures = 0`（16 项均为既有基线失败）；
+- 实机端到端（MuMu 12 实例 4，`127.0.0.1:16512`）：
+  1. 完整 35 分钟连续播放验证（21:38:27–22:16:45）：`AudiobookScrollShelf` 下滑书架选中《全职法师》，`QRAudioFlutterActivity` 连续播放 35 分钟（`21:39:44 -> 22:14:48`，`status=3000`），`pause_audiobook` 确认停止播放；
+  2. 修复福利页滚动后全流程验收（22:23:49–22:26:39，`elevated_exit=0`）：`DailyAudiobookFlow --minutes 1`（`exit=0`，零 `nav_diag`）成功领取「每日听书30分钟 +20赠币」（截图 `audiobook_reward_20261218_222614_before/after.png` 实证 `今日已获赠币 164 → 184`、听书行变为 `已领20赠币 / 明日再来`）；`ClaimAudiobookReward`（`exit=0`）落盘 `configs/runtime/records/daily_success/DailyAudiobookFlow_20261218_222631_236797.json`；复跑 `DailyAudiobookFlow --minutes 35` 在 `0.69s` 内幂等跳过（`exit=0`）；MuMu 实例 4 彻底关停（`shutdown_ok=true`，零残留进程与 5038 端口）。
+**未覆盖 / 遗留**：MuMu 12 上真实中途外部音频抢占 pauses 由看门狗自动 `keyevent 126` 恢复分支由单元测试覆盖；工作区含 2026-12-01~18 既有未提交修改，按仓库规范暂不提交或推送。
+**分支**：`antigravity/tune-timeouts-20261129`（未新开/切换分支，未提交、未推送）
+**回滚**：对照 `git diff` 与会话草稿备份快照 `scratch/backup_20261218/` 逐文件恢复（未改动任何滑块验证码文件）。
+
+---
+
 ## 2026-11-29 · 调优全链路任务超时、补齐子进程强控并增加广告无结算空转熔断
 
 **触发**：用户反馈 QQ 阅读自动化脚本在任务失败时往往空跑远超正常完成耗时；复核近期 150+ 次真实 `daily_*.json` 运行记录与 `runtime/logs/daily/ads_daily.log` 发现多项明显失配：外部应用正常仅 0.75–0.95 分钟却配 30–40 分钟超时；阅读正常 37.1–39.1 分钟却在失败时无超时强控跑至 73.7 分钟（且配置为 90 分钟）；游戏正常 23.0–26.6 分钟而失败超时空等 35.2–40.1 分钟；主广告正常中位 13.3 分钟（最大 26.6 分钟），但在 11-27/28/29 连续命中无二次计时邀请页 `AD_INVENTORY_UNAVAILABLE` 时外层空转 36 轮耗尽 31–45 分钟。

@@ -16,6 +16,8 @@
 | `DailyAdFlow` | 奖励页视频广告，目标 12/12 | 超时 30 | ✓ |
 | `DailyLevelAdFlow` | 我的 → 等级：赠币广告 + 积分广告 | 超时 15 | ✓ |
 | `DailyExternalAppFlow` | 外部应用（大众点评；百度地图已移除） | 超时 5 | 可选 |
+| `SundayLotteryFlow` | 仅周日：底部「抽奖回馈礼献不停」完成本周签满 7 天（×2）与每周 5 天听书（×1），不碰本月签满 10 天 | 超时 5 | ✓（仅周日） |
+| `WeeklyReadingFlow` | 每周阅读 600 分钟 +100 赠币：按剩余天数智能补读并复核进展或领奖 | 单日上限 75，超时 90 | ✓ |
 | `ClaimOneReward` | 重新检查阅读奖励（失败重试用） | 超时 4 | 可选 |
 | `ClaimAudiobookReward` | 仅领取已达标的听书奖励 | 超时 4 | 可选 |
 

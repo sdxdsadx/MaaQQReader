@@ -83,8 +83,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--timeout-minutes",
         type=float,
-        default=30.0,
-        help="任务独立超时（分钟），默认 30",
+        default=36.0,
+        help="任务独立超时（分钟），默认 36",
     )
     parser.add_argument("--max-steps", type=int, default=2000)
     parser.add_argument("--quiet", action="store_true", help="不打印每次观测")

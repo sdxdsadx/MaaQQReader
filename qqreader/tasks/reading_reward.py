@@ -9,6 +9,7 @@ from typing import Iterable, Sequence
 
 from ..maa.client import Box, MaaClient
 from ..page.blocking_popup import find_blocking_popup
+from ..page.captcha_markers import has_captcha_boxes
 
 TextBox = tuple[str, Box]
 
@@ -22,8 +23,7 @@ def checked_reward_boxes(client: MaaClient) -> tuple[TextBox, ...]:
     for attempt in range(4):
         shot = client.screencap()
         boxes = client.recognize("OCR", {}, shot).text_boxes()
-        if any(marker in text for text, _ in boxes for marker in
-               ("安全验证", "拖动下方滑块", "拖动滑块", "滑动验证", "完成拼图")):
+        if has_captcha_boxes(boxes):
             raise RewardCaptchaBlocked("奖励领取遇到验证码，等待人工处理")
         popup = find_blocking_popup(boxes)
         if popup is None:

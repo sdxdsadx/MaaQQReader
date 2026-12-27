@@ -39,8 +39,20 @@ def run_adb(
 
 
 def connect_device(adb_path: str, address: str, *, timeout: float = 15.0) -> bool:
+    state = run_adb(adb_path, "-s", address, "get-state", timeout=timeout)
+    if state is not None and state.returncode == 0 and state.stdout.strip() == "device":
+        return True
+    if ":" in address:
+        run_adb(adb_path, "disconnect", address, timeout=timeout)
     result = run_adb(adb_path, "connect", address, timeout=timeout)
-    return result is not None and result.returncode == 0
+    state = run_adb(adb_path, "-s", address, "get-state", timeout=timeout)
+    if state is not None and state.returncode == 0 and state.stdout.strip() == "device":
+        return True
+    return (
+        result is not None
+        and result.returncode == 0
+        and "connected to" in (result.stdout or "").lower()
+    )
 
 
 def wait_for_boot(
@@ -49,8 +61,8 @@ def wait_for_boot(
     *,
     timeout: float = 30.0,
 ) -> bool:
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         result = run_adb(
             adb_path,
             "-s",
@@ -113,10 +125,15 @@ def current_focus(adb_path: str, address: str) -> str:
     result = run_adb(adb_path, "-s", address, "shell", "dumpsys", "window")
     if result is None:
         return ""
-    for line in result.stdout.splitlines():
-        if "mCurrentFocus" in line or "mFocusedApp" in line:
-            return line.strip()
-    return ""
+    hits = [
+        line.strip()
+        for line in result.stdout.splitlines()
+        if "mCurrentFocus" in line or "mFocusedApp" in line
+    ]
+    return " | ".join(hits)
+
+
+_PROTECTED_READER_ACTIVITIES = ("ReaderPageActivity", "BookRewardFlutterActivity")
 
 
 def ensure_capture_ready(
@@ -128,12 +145,21 @@ def ensure_capture_ready(
 ) -> Tuple[bool, str]:
     """确保当前页面可截图。
 
-    QQ 阅读阅读页是 FLAG_SECURE，ADB screencap 会返回空；此时先退出/重启
-    QQ 阅读回到可截图页面，否则 MAA 会报 ``No available screencap method``。
+    QQ 阅读阅读页是 FLAG_SECURE，ADB screencap 会返回空；若确认当前正停在
+    阅读器 / 书页浮层（ReaderPageActivity / BookRewardFlutterActivity），优先按
+    BACK 退出到可截图书架，避免 force-stop 后冷启仍自动恢复进阅读页死循环；
+    其余不可截图场景再回退到退出/重启 QQ 阅读。
     """
     if capture_ready(adb_path, address):
         return True, "screencap 正常"
     focus = current_focus(adb_path, address)
+    if any(act in focus for act in _PROTECTED_READER_ACTIVITIES):
+        for _ in range(3):
+            run_adb(adb_path, "-s", address, "shell", "input", "keyevent", "4")
+            time.sleep(1.2)
+            if capture_ready(adb_path, address):
+                return True, f"已按返回键退出阅读安全页面，screencap 正常（focus={focus}）"
+        focus = current_focus(adb_path, address) or focus
     run_adb(adb_path, "-s", address, "shell", "am", "force-stop", package_name)
     time.sleep(1.0)
     run_adb(
@@ -148,8 +174,8 @@ def ensure_capture_ready(
         "android.intent.category.LAUNCHER",
         "1",
     )
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
         if capture_ready(adb_path, address):
             return True, "已退出安全页面/重启 QQ 阅读，screencap 正常"
         time.sleep(1.0)

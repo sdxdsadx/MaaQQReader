@@ -174,19 +174,24 @@ class CtypesMaaClient:
         self._controller: Any = ctypes.c_void_p()
         self._tasker: Any = ctypes.c_void_p()
         self._custom_state: Optional[_CustomState] = None
+        self._state_key: Optional[int] = None
         self._callbacks: Optional[MaaCustomControllerCallbacks] = None
         self._connected = False
 
     # ------------------------------------------------------------- 生命周期
 
     def connect(self) -> None:
-        self._ensure_library()
-        if self._config.log_dir is not None:
-            self._set_log_dir(Path(self._config.log_dir))
-        self._create_resource()
-        self._create_controller()
-        self._create_tasker()
-        self._connected = True
+        try:
+            self._ensure_library()
+            if self._config.log_dir is not None:
+                self._set_log_dir(Path(self._config.log_dir))
+            self._create_resource()
+            self._create_controller()
+            self._create_tasker()
+            self._connected = True
+        except Exception:
+            self.close()
+            raise
 
     def close(self) -> None:
         lib = self._lib
@@ -200,6 +205,11 @@ class CtypesMaaClient:
         self._tasker = ctypes.c_void_p()
         self._controller = ctypes.c_void_p()
         self._resource = ctypes.c_void_p()
+        if self._state_key is not None:
+            _STATES.pop(self._state_key, None)
+            self._state_key = None
+        self._custom_state = None
+        self._callbacks = None
         if self._dll_dir is not None:
             try:
                 self._dll_dir.close()
@@ -237,8 +247,9 @@ class CtypesMaaClient:
             if status == STATUS_SUCCEEDED:
                 break
             last_status = status
-            # 阅读页 FLAG_SECURE 会让 screencap 返回 4000；尝试退出/重启 QQ 阅读。
-            if self._config.controller == "adb":
+            # 阅读页 FLAG_SECURE 会让 screencap 返回 4000；仅首轮尝试退出/重启 QQ 阅读，
+            # 后续重试只做短暂等待，避免 3 次连续执行 force-stop + 30s 探测拖死 5 分钟以上。
+            if attempt == 0 and self._config.controller == "adb":
                 from .adb import ensure_capture_ready
 
                 ensure_capture_ready(
@@ -248,7 +259,7 @@ class CtypesMaaClient:
                     timeout=30.0,
                 )
             if attempt < 2:
-                time.sleep(1.0)
+                time.sleep(1.0 if attempt == 0 else 2.0)
         else:
             raise MaaClientError(f"截图失败，Maa 状态码 {last_status}（已重试 3 次）")
         image = ctypes.c_void_p(lib.MaaImageBufferCreate())
@@ -555,6 +566,7 @@ class CtypesMaaClient:
             raise MaaClientError("自定义控制器没有可用截图")
         state = _CustomState(images)
         key = _register_state(state)
+        self._state_key = key
         self._custom_state = state
         callbacks = self._build_callbacks(state)
         self._callbacks = callbacks

@@ -10,7 +10,7 @@ from ..captcha.guard import ManualCaptchaGuard
 from ..page.feature_keys import DEFAULT_FEATURE_KEYS
 from ..page.states import PageState
 from ..recovery.policy import EscalationPolicy
-from ..runner.handoff import HandoffVerdict, check_handoff
+from ..runner.handoff import RETENTION_MARKERS, HandoffVerdict, check_handoff
 from ..runtime.clock import CancellationToken, RealClock
 from ..runtime.context import TaskContext
 from .ad import build_ad_definition
@@ -18,7 +18,11 @@ from .reading_reward import RewardCaptchaBlocked, checked_reward_boxes
 
 
 def level_row(boxes, kind):
-    pattern = r"赢\s*\d+[-－–]\d+\s*赠币|^领赠币$" if kind == "coin" else r"看小视频.*[+＋]\s*5\s*积分"
+    pattern = (
+        r"赢\s*\d+[-－–]\d+\s*赠币|^领赠币$"
+        if kind == "coin"
+        else r"(?:看小视频|完成小视频任务).*[+＋]\s*5\s*积分"
+    )
     return next((box for text, box in boxes if re.search(pattern, text)), None)
 
 
@@ -31,8 +35,8 @@ def level_row_done(boxes, kind):
 
 def level_row_button(boxes, kind):
     row = level_row(boxes, kind)
-    label = "立即领取" if kind == "coin" else "看小视频"
-    return next((box for text, box in boxes if row is not None and text.strip() == label
+    labels = ("立即领取",) if kind == "coin" else ("看小视频", "去完成")
+    return next((box for text, box in boxes if row is not None and text.strip() in labels
                  and box[0] >= 480 and abs(box[1] - row[1]) <= 65), None)
 
 
@@ -150,12 +154,32 @@ def wechat_minigame_landing(boxes):
     return any(marker in text for marker in MINIGAME_LANDING_MARKERS)
 
 
-def retention_exit_button(boxes):
-    """挽留弹窗优先退出，不点击其背后的跳过或去体验。"""
+# 挽留弹窗（退出广告时广告方拿来劝留的浮层）的出口按钮标签直接取自外部应用链路
+# 同一张表（runner.handoff.RETENTION_MARKERS 的「坚持退出」，也就是交接记录里
+# @AD_RETENTION 的处置），不另立一套；表里没有这个标签时宁可不点。
+RETENTION_EXIT_LABELS = tuple(marker for marker in RETENTION_MARKERS if marker == "坚持退出")
+# 非直播的现金/体验类挽留层文案。
+RETENTION_HINT_MARKERS = ("确定要退出", "温馨提示", "领取奖励", "现在离开")
+# 2026-12-10 实机：直播落地页的挽留层是「继续观看」/「再看24秒可得奖励」+「坚持退出」，
+# 背后还透出「立即领取」「进入直播间」。
+LIVE_RETENTION_HINT_MARKERS = ("继续观看",)
+LIVE_RETENTION_RECONTINUE_PATTERN = re.compile(r"再看\s*\d+\s*秒")
+
+
+def retention_exit_button(boxes, *, live_landing=False):
+    """挽留弹窗优先退出，不点击其背后的跳过或去体验。
+
+    ``live_landing=True`` 时额外认 2026-12-10 直播落地页的挽留层文案
+    （「继续观看」/「再看N秒可得奖励」），命中后仍只返回「坚持退出」这一个按钮：
+    「继续观看」「立即领取」「进入直播间」永远不是可点目标。
+    """
     text = "".join(label for label, _ in boxes)
-    if not any(marker in text for marker in ("确定要退出", "温馨提示", "领取奖励", "现在离开")):
+    hints = RETENTION_HINT_MARKERS + (LIVE_RETENTION_HINT_MARKERS if live_landing else ())
+    hit = any(marker in text for marker in hints) or (
+        live_landing and LIVE_RETENTION_RECONTINUE_PATTERN.search(text) is not None)
+    if not hit:
         return None
-    return next((box for label, box in boxes if label.strip() == "坚持退出"), None)
+    return next((box for label, box in boxes if label.strip() in RETENTION_EXIT_LABELS), None)
 
 
 def browse_wait_seconds(boxes):
@@ -507,6 +531,145 @@ def coin_completion(boxes, *, reward_seen=False):
             or (reward_seen and is_level_page("".join(t for t, _ in boxes))))
 
 
+# ------------------------------------------------------------ 第三方商品/直播落地页
+# 2026-12-04 实机（DailyLevelAdFlow 09:31:49，points 行 exit=2 LEVEL_AD_INCOMPLETE）：
+# 广告创意把等级页直接顶到拼多多秒杀落地页，失败记录 DailyLevelAdFlow_20261204_093149.json
+# 的实机 OCR 是
+#   拼多多 | 应用版本：8.34.0 | 恭喜获得|元秒杀资格 | 确认奖品信息
+#   iPhone 17 Pro Max | ¥1395 | 立即购买 | 仅剩00:08:21.6
+#   左上 X(113,50) | 反馈(651,52) | 收藏 / 客服 / 店铺
+# 这一页没有广告倒计时、没有任何结算，旧判据一个都不认：
+#   * jd_accel_webview 要「特价…价格」+ 反馈；
+#   * generic_thirdparty_landing 要「反馈 + 页头 X + 稀疏白页或打开/下载」，这一页正文
+#     满是商品文案；
+#   * unknown_thirdparty_landing 只在 experience_browsed（点过「我要加速」）的分支里生效，
+#     而这次广告是适配器直接播放的。
+# 于是 watch() 不点、不返回，空转到 SINGLE_AD_WATCH_TIMEOUT_SECONDS 的「等级广告单条
+# 等待超时」。2026-12-02 的黄天鹅直播页（DailyLevelAdFlow_20261202_094143.json：
+# 「需要下滑浏览更多才能领取奖励哦」+ 左上 X(37,98)）是同一根因的另一种页型。
+#
+# 这些判据只做「识别」，不产生任何点击坐标。「立即购买 / 加入购物车 / 单独购买 /
+# 进入直播间」永远不是可点按钮，出口只有页头 X 与返回键。
+AD_INTENT_MARKERS = (
+    "我要加速",
+    "去浏览",
+    "免看此广告",
+    "请勿中断浏览",
+    "上滑或点击",
+    "点击允许打开微信",
+    "查看内容，获取奖励",
+    "去体验",
+    "跳过",
+    "恭喜获得奖励",
+    "奖励已领取",
+)
+
+SHOP_OVERLAY_MARKERS = (
+    "拼多多",
+    "上海寻梦",
+    "多多买菜",
+    "淘宝",
+    "天猫",
+    "京东",
+    "抖音",
+    "快手",
+    "美团",
+    "唯品会",
+)
+
+PRODUCT_PAGE_MARKERS = (
+    "确认奖品信息",
+    "立即购买",
+    "单独购买",
+    "加入购物车",
+    "领券购买",
+    "先用后付",
+    "秒杀资格",
+    "秒杀价",
+    "仅剩",
+    "商品详情",
+    "旗舰店",
+    "专卖店",
+    "包邮",
+    "直播中",
+    "进入直播间",
+    "直播间",
+    "恭喜获得优惠券",
+    "优惠券",
+    "限时领取",
+    "热销产品",
+    "¥",
+    "￥",
+)
+
+# 「需要下滑浏览更多才能领取奖励哦」这类浏览要求：只用来决定「补几次下滑」，
+# 不当作任何按钮，也不当作领奖凭据。
+LANDING_BROWSE_HINTS = (
+    "下滑浏览更多",
+    "下划浏览更多",
+    "滑动浏览更多",
+    "上滑浏览更多",
+    "向上滑动浏览",
+    "需要下滑浏览",
+)
+
+# 广告本体自己的计时（「浏览15秒可获得奖励」「5秒后自动关闭」）。命中它就不当作
+# 死页面：正在播的广告交给 browse_wait_seconds / 适配器，绝不提前退。
+LIVE_COUNTDOWN_PATTERN = re.compile(
+    r"(?:浏览|观看|播放|广告)\s*\d+\s*秒|\d+\s*秒后(?:可|自动)?(?:关闭|领取|获得)|倒计时"
+)
+
+# 每条广告允许的第三方落地页出口次数上限（点 X / 补下滑 / 返回键合计）。
+MAX_LANDING_EXIT_ATTEMPTS = 3
+# 首次看见落地页后先观察这么久再动手，避开广告关闭动画与页面切换的中间帧。
+LANDING_DWELL_SECONDS = 8
+# 补下滑之后的观察时间：等广告方的计时/结算出现。
+LANDING_SWIPE_SETTLE_SECONDS = 4
+
+
+def live_ad_countdown(text) -> bool:
+    """页面是否显示广告自身的浏览计时（在播广告，不许提前退）。"""
+    return bool(LIVE_COUNTDOWN_PATTERN.search(text or ""))
+
+
+def browse_more_hint(boxes) -> bool:
+    """落地页要求「下滑浏览更多才能领取奖励」（2026-12-02 黄天鹅直播页）。"""
+    text = _flatten(boxes)
+    if not text or is_level_page(text):
+        return False
+    return any(hint in text for hint in LANDING_BROWSE_HINTS)
+
+
+def thirdparty_product_landing(boxes, *, current_app=None, package=None):
+    """第三方商品/直播落地页：没有倒计时、没有结算，只能退出（2026-12-04 实机）。
+
+    判定顺序（任一成立，且页面既不是等级页、也不是广告页本体/领奖页）：
+      1. 前台包名已知且不是 QQ阅读（``:push`` 等子进程算 QQ阅读）；
+      2. 页面要求「下滑浏览更多 / 向上滑动」——先补下滑再看有没有计时；
+      3. 店铺特征（拼多多/淘宝/天猫…）+ 至少两个商品页词条 + 页头可点的 X/返回，
+         且页面上没有广告自己的计时。
+
+    只返回布尔，不产生点击坐标。
+    """
+    text = _flatten(boxes)
+    if not text or is_level_page(text):
+        return False
+    if any(marker in text for marker in AD_INTENT_MARKERS):
+        return False
+    if foreign_foreground_app(current_app, package):
+        return True
+    if any(hint in text for hint in LANDING_BROWSE_HINTS):
+        return True
+    if live_ad_countdown(text):
+        return False
+    shop = any(marker in text for marker in SHOP_OVERLAY_MARKERS)
+    hits = sum(1 for marker in PRODUCT_PAGE_MARKERS if marker in text)
+    close = webview_landing_close(boxes)
+    if hits >= 3 and (shop or close is not None):
+        return True
+    return shop and hits >= 2 and close is not None
+
+
 def _tap(client, box, *, dy=0):
     x, y, width, height = box
     client.click(x + width // 2, y + height // 2 + dy)
@@ -586,13 +749,31 @@ def run_level_ads(client, observer, device, recognizer, *, package, screenshot_d
     if handoff.verdict is not HandoffVerdict.READY:
         return fail("SHELF_NOT_CONFIRMED", f"等级广告启动前无法确认书架：{handoff.reason}")
     entered = False
-    for _ in range(3):
+    level_tap_attempts = 0
+    for _ in range(6):
         boxes = read()
-        icon = next((box for text, box in boxes if text.strip() == "等级"), None)
-        if icon is not None:
-            _tap(client, icon)
+        if is_level_page("".join(text for text, _ in boxes)):
             entered = True
             break
+        icon = next((box for text, box in boxes if text.strip() == "等级"), None)
+        if icon is not None:
+            level_tap_attempts += 1
+            # 交替点「等级」文字与上方图标，点击后确认离开「我的」页，避免单次丢帧直接报 LEVEL_PAGE_NOT_CONFIRMED。
+            _tap(client, icon, dy=-40 if level_tap_attempts % 2 == 0 else 0)
+            clock.sleep(1.5, token)
+            after_boxes = read()
+            after_text = "".join(text for text, _ in after_boxes)
+            still_mine = (
+                any(text.strip() == "我的账户" for text, _ in after_boxes)
+                and any(text.strip() == "等级" for text, _ in after_boxes)
+            )
+            if is_level_page(after_text) or not still_mine:
+                entered = True
+                break
+            if level_tap_attempts >= 3:
+                entered = True
+                break
+            continue
         tab = next((box for text, box in boxes if text.strip() == "我的" and box[1] > 1100), None)
         if tab is None:
             break
@@ -622,6 +803,9 @@ def run_level_ads(client, observer, device, recognizer, *, package, screenshot_d
         landing_exit_seen = None
         landing_back_attempts = 0
         landing_start_app_done = False
+        # 2026-12-04：第三方商品/直播落地页的出口计数（每条广告最多 3 次）。
+        product_landing_seen_at = None
+        product_landing_attempts = 0
         # 2026-11-15：微信小游戏落地页的退出计数（最多 2 次退出 + 1 次 StartApp）。
         minigame_seen_at = None
         minigame_returns = 0
@@ -896,6 +1080,61 @@ def run_level_ads(client, observer, device, recognizer, *, package, screenshot_d
             if cancel is not None:
                 _tap(client, cancel)
                 print("[level-ad] 已识别现金挽留弹窗并放弃，重新观察", flush=True)
+                continue
+            # 第三方商品/直播落地页（2026-12-04 points 实机）：广告创意把等级页顶到
+            # 拼多多秒杀商品页，页头只有 X(113,50)、正文是 确认奖品信息/立即购买/
+            # 仅剩00:08:21.6，没有倒计时也没有结算。旧判据全部不认，只能空转到
+            # 「等级广告单条等待超时」。出口链每条广告最多 MAX_LANDING_EXIT_ATTEMPTS 次：
+            #   1) 页面要求「下滑浏览更多」→ 补 3 次下滑，等 4 秒看是否出现计时/结算，
+            #      出现就交给上面的计时/结算分支；否则点页头 X（点击前重新取帧定位，
+            #      不复用上一帧坐标）；
+            #   2) 仍在落地页 → 再试一次（下滑或 X）；
+            #   3) 第三次 → 发一次返回键回等级页，由外层重读该行真实状态。
+            # 出口动作本身不计完成：完成仍只认 level_row_done / daily_components 落盘。
+            if (thirdparty_product_landing(fresh, current_app=current_app, package=package)
+                    or browse_more_hint(fresh)):
+                if product_landing_seen_at is None:
+                    product_landing_seen_at = time.monotonic()
+                seen_ad = True
+                if time.monotonic() - product_landing_seen_at < LANDING_DWELL_SECONDS:
+                    print("[level-ad] 已识别第三方商品/直播落地页, 先观察不交互", flush=True)
+                    clock.sleep(2, token)
+                    continue
+                product_landing_attempts += 1
+                if product_landing_attempts > MAX_LANDING_EXIT_ATTEMPTS:
+                    return False, "第三方商品/直播落地页三次出口后仍未回到等级页, 保留现场"
+                # 2026-12-10 实机（DailyLevelAdFlow 10:20:24，points 行 LEVEL_AD_INCOMPLETE）：
+                # 直播落地页点页头 X 后弹出挽留层「继续观看 / 再看24秒可得奖励 / 坚持退出」，
+                # 背后仍透出「立即领取」「进入直播间」。旧出口每次都撞在挽留层上，3 次出口
+                # 用完仍在原地，最后判 exit=2。这里先认挽留层、只点「坚持退出」（点击前重新
+                # 取一帧定位），与上面共用同一个 MAX_LANDING_EXIT_ATTEMPTS 计数，不额外放开
+                # 重试次数；「继续观看」「立即领取」「进入直播间」永远不是可点目标。
+                retention = retention_exit_button(fresh, live_landing=True)
+                if retention is not None:
+                    reloc = retention_exit_button(read(), live_landing=True) or retention
+                    _tap(client, reloc)
+                    print(f"[level-ad] 第三方落地页第 {product_landing_attempts} 次出口命中直播挽留层, "
+                          "点击「坚持退出」并重新核对任务行", flush=True)
+                    continue
+                if product_landing_attempts <= 2:
+                    if browse_more_hint(fresh):
+                        for _ in range(3):
+                            client.swipe(360, 1150, 360, 430, 400)
+                            clock.sleep(0.6, token)
+                        clock.sleep(LANDING_SWIPE_SETTLE_SECONDS, token)
+                        print("[level-ad] 第三方落地页要求下滑浏览, 补 3 次下滑后等待计时/结算",
+                              flush=True)
+                        continue
+                    reloc = webview_landing_close(read())  # 点击前重新定位
+                    if reloc is not None:
+                        _tap(client, reloc)
+                        print(f"[level-ad] 第三方商品落地页第 {product_landing_attempts} 次出口, "
+                              "重新定位页头X并点击", flush=True)
+                        continue
+                client.click_key(4)
+                clock.sleep(2, token)
+                print(f"[level-ad] 第三方商品/直播落地页第 {product_landing_attempts} 次出口, "
+                      "发送返回键回等级页并重读任务行", flush=True)
                 continue
             decision = recognizer.evaluate(observation)
             context.update_observation(observation, decision)

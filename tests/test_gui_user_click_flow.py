@@ -5,7 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from qqreader.config.loader import default_config
 from qqreader.gui.app import QQReaderGui
+from qqreader.gui.task_catalog import FORMAL_PRESET_KEYS
 
 
 def _widgets(root: tk.Misc):
@@ -54,13 +56,7 @@ def test_user_can_select_daily_flow_and_clear_it_with_one_click(tmp_path: Path) 
 
         _button(root, "选择今日流程").invoke()
         enabled = {key for key, value in gui._settings.items() if value.enabled}
-        assert enabled == {
-            "DailyReadingFlow",
-            "DailyAudiobookFlow",
-            "DailyGameFlow",
-            "DailyAdFlow",
-            "DailyLevelAdFlow",
-        }
+        assert enabled == set(FORMAL_PRESET_KEYS)
         assert gui._settings["DailyGameFlow"].values["duration_minutes"] == 25
 
         _button(root, "全不选").invoke()
@@ -107,6 +103,7 @@ def test_one_click_daily_action_restores_formal_preset_and_starts_environment(
     root.withdraw()
     try:
         gui = QQReaderGui(root, repo_root=tmp_path)
+        gui._config = default_config()
         gui._clear_task_selection()
         calls: list[bool] = []
         gui._launch_environment = lambda run_daily=False: calls.append(run_daily)

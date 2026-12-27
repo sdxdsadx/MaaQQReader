@@ -33,8 +33,10 @@ from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes as wt
+from typing import TYPE_CHECKING
 
-from PIL import Image, ImageChops, ImageGrab
+if TYPE_CHECKING:
+    from PIL import Image
 
 EMULATOR_TITLES = ("qq阅读", "QQ阅读")
 
@@ -109,6 +111,7 @@ def grab_emulator(titles: tuple[str, ...] = EMULATOR_TITLES) -> Image.Image | No
     left, top, w, h = client_rect(hwnd)
     if w <= 0 or h <= 0:
         return None
+    from PIL import ImageGrab
     return ImageGrab.grab(bbox=(left, top, left + w, top + h), all_screens=True).convert("RGB")
 
 
@@ -130,6 +133,7 @@ def content_change_ratio(
     box = (0, int(h * top_frac), w, int(h * bottom_frac))
     a = before.crop(box)
     b = after.crop(box)
+    from PIL import ImageChops
     diff = ImageChops.difference(a, b).convert("L")
     hist = diff.histogram()
     total = a.width * a.height or 1

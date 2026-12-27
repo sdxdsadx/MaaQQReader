@@ -816,7 +816,9 @@ def step_ads(py: str, target: int, full: bool = False, config_path=None,
         return {"step": "ads", "ok": True,
                 "evidence": {"already_full": True, "final": start_n, "cap": cap}}
 
-    gains, attempts, dry, outs = 0, 0, 0, []
+    gains, attempts, dry = 0, 0, 0
+    run_log.parent.mkdir(parents=True, exist_ok=True)
+    run_log.write_text("", encoding="utf-8")
     parse_errors = 0
     restarts_used = 0      # 只统计内层实际重启次数（额度由 mvp_ad_flow 分账）
     inventory_unavailable_streak = 0
@@ -864,10 +866,11 @@ def step_ads(py: str, target: int, full: bool = False, config_path=None,
             inventory_unavailable_streak = 0
             last, _codec = _decode_console(_combine_console_output(exc.stdout, exc.stderr))
             last = last.replace("\r\n", "\n").replace("\r", "\n")
-            outs.append(
-                f"===== 第{attempts}次（TIMEOUT >{round_timeout:g}s）=====\n{last}"
-            )
-            run_log.write_text("\n".join(outs), encoding="utf-8", errors="replace")
+            with run_log.open("a", encoding="utf-8", errors="replace") as fh:
+                fh.write(
+                    f"{'' if attempts == 1 else chr(10)}"
+                    f"===== 第{attempts}次（TIMEOUT >{round_timeout:g}s）=====\n{last}"
+                )
             log(
                 f"   第{attempts}次：单轮广告超过 {round_timeout:g}s 超时"
                 f"（连续 {round_timeout_streak}/{AD_ROUND_TIMEOUT_CONSECUTIVE_LIMIT} 次）"
@@ -900,8 +903,11 @@ def step_ads(py: str, target: int, full: bool = False, config_path=None,
         round_timeout_streak = 0
         last, codec = _decode_console(_combine_console_output(r.stdout, r.stderr))
         last = last.replace("\r\n", "\n").replace("\r", "\n")
-        outs.append(f"===== 第{attempts}次（exit={r.returncode}）=====\n{last}")
-        run_log.write_text("\n".join(outs), encoding="utf-8", errors="replace")
+        with run_log.open("a", encoding="utf-8", errors="replace") as fh:
+            fh.write(
+                f"{'' if attempts == 1 else chr(10)}"
+                f"===== 第{attempts}次（exit={r.returncode}）=====\n{last}"
+            )
         if r.returncode == 21 or "BLOCKED_BY_CAPTCHA:" in last:
             log_path.write_text(last, encoding="utf-8", errors="replace")
             raise AdCaptchaBlocked("BLOCKED_BY_CAPTCHA: 验证码阻塞，需人工；日志=" + str(run_log))

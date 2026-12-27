@@ -267,7 +267,7 @@ def default_config() -> AppConfig:
                 name="DailyAdFlow", timeout_seconds=30 * 60, retry=3
             ),
             "DailyGameFlow": TaskConfig(
-                name="DailyGameFlow", timeout_seconds=30 * 60, retry=3
+                name="DailyGameFlow", timeout_seconds=36 * 60, retry=3
             ),
         },
     )

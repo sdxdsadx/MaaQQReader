@@ -296,6 +296,9 @@ def wait_reader_page(timeout: float = 8.0) -> bool:
     return False
 
 
+_LAST_OCR_CAPTURE_FAILED = False
+
+
 def ocr_boxes() -> list[tuple[str, tuple[int, int, int, int]]]:
     """用 Maa 截图 + OCR 取全屏文本框。
 
@@ -307,6 +310,8 @@ def ocr_boxes() -> list[tuple[str, tuple[int, int, int, int]]]:
     Maa 的截图/OCR 走独立通道，不依赖会随命令结束而消失的 adb server，
     比裸 adb 更可靠。
     """
+    global _LAST_OCR_CAPTURE_FAILED
+    _LAST_OCR_CAPTURE_FAILED = False
     if _client is None:
         return []
     try:
@@ -314,6 +319,7 @@ def ocr_boxes() -> list[tuple[str, tuple[int, int, int, int]]]:
         result = _client.recognize("OCR", {}, shot)
         boxes = list(result.text_boxes())
     except Exception as exc:  # noqa: BLE001 - OCR 失败按「读不到」处理
+        _LAST_OCR_CAPTURE_FAILED = True
         log(f"OCR 读取失败：{exc}")
         return []
     # 每次新帧都检查，包括关弹窗、回书架、点击书目和中断恢复的内部复查。
@@ -577,12 +583,20 @@ def parse_book_keywords(raw: str | None) -> tuple[str, ...]:
     return keywords or ALLOWED_BOOK_KEYWORDS
 
 
-def record_page_evidence(reason: str, boxes: list[tuple[str, tuple[int, int, int, int]]]) -> None:
+def record_page_evidence(
+    reason: str,
+    boxes: list[tuple[str, tuple[int, int, int, int]]],
+    *,
+    save_screenshot: bool = True,
+) -> None:
     """失败现场：页面类型、完整 OCR 与截图（QQR-55：不能只留下 exit 3）。"""
     page = classify_page(boxes)
     full = " | ".join(t for t, _ in boxes) or "（无文本）"
     log(f"现场记录：{reason}；页面类型={page}；完整 OCR：{full}")
-    if _client is None or _evidence_dir is None:
+    if not save_screenshot or _client is None or _evidence_dir is None:
+        return
+    if _adb_path and not capture_available():
+        log("现场截图跳过：当前页面禁止截屏，避免 Maa OCR 长时间重连超时")
         return
     try:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -702,23 +716,38 @@ def click_target_book(max_attempts: int = 3) -> None:
     raise BookNotAllowed(f"{last}（{max_attempts} 次尝试均失败）")
 
 
+_WIN_CAPTURE_WARNED = False
+
+
 def _win_capture():
     """懒加载 Windows 侧抓屏模块（``scripts/win_capture.py``）。
 
     正文页有 FLAG_SECURE，ADB 截不到图，只能走 Windows 侧抓模拟器窗口。
+    win_capture.py 自身对 Pillow 做惰性导入，因此这里必须同时校验 PIL.ImageGrab/ImageChops，
+    缺失 Pillow 时优雅降级为 None，避免调用 grab_emulator() 时直接抛 ModuleNotFoundError。
     """
+    global _WIN_CAPTURE_WARNED
     try:
+        from PIL import ImageChops, ImageGrab  # noqa: F401
         import win_capture  # 直接运行脚本时 scripts/ 已在 sys.path
         return win_capture
-    except ImportError:
+    except ImportError as exc:
+        if isinstance(exc, ModuleNotFoundError) and exc.name != "win_capture":
+            if not _WIN_CAPTURE_WARNED:
+                _WIN_CAPTURE_WARNED = True
+                log(f"Windows 侧抓屏不可用（不影响计时）：{exc}")
+            return None
         scripts_dir = str(Path(__file__).resolve().parent)
         if scripts_dir not in sys.path:
             sys.path.insert(0, scripts_dir)
         try:
+            from PIL import ImageChops, ImageGrab  # noqa: F401
             import win_capture
             return win_capture
-        except ImportError as exc:
-            log(f"Windows 侧抓屏不可用（不影响计时）：{exc}")
+        except ImportError as exc2:
+            if not _WIN_CAPTURE_WARNED:
+                _WIN_CAPTURE_WARNED = True
+                log(f"Windows 侧抓屏不可用（不影响计时）：{exc2}")
             return None
 
 
@@ -802,7 +831,12 @@ def enable_auto_read() -> bool:
     入口链（实机逐步确认）：点正文中部唤出工具栏 → 「设置」（第 3 个按钮）
     → 面板居中「自动阅读」→ 面板自动收起，底部出现「自动阅读中 · 设置」浮条。
     """
-    # ① 先探测：已经在滚就绝不再点（避免把开启态点成关闭态）
+    # ① 先探测：无 Windows 抓屏时无法核验菜单与滚动变化，跳过盲点直接主动翻页
+    if _win_capture() is None:
+        log("Windows 侧抓屏不可用，跳过盲点自动阅读，本段直接使用脚本主动翻页")
+        return False
+
+    # ② 已经在滚就绝不再点（避免把开启态点成关闭态）
     if probe_auto_scrolling() is True:
         log("✅ 正文已在自动滚动，「自动阅读」本来就是开着的 —— 跳过点击，避免反向关闭")
         return True
@@ -840,10 +874,28 @@ def recover_reader_page(attempt: int, max_attempts: int = 2) -> None:
     focus = reader_focus()
     focus_lines = [line.strip() for line in focus.splitlines()
                    if line.strip().startswith(("mCurrentFocus=", "mFocusedApp="))]
-    log("正文前台中断：" + " | ".join(focus_lines or ["未读到前台焦点"]))
+    focus_summary = " | ".join(focus_lines or ["未读到前台焦点"])
+    log("正文前台中断：" + focus_summary)
+    if "BookRewardFlutterActivity" in focus_summary and _adb_path and not capture_available():
+        log("检测到 BookRewardFlutterActivity 阻塞截屏，先返回退出浮层再核验页面")
+        press_back()
+        time.sleep(1.5)
+        if reader_is_foreground():
+            return
+        if not capture_available():
+            try:
+                return_to_capturable(max_backs=4)
+            except RuntimeError:
+                pass
+            if reader_is_foreground():
+                return
     for check in range(3):
         boxes = ocr_boxes()
-        record_page_evidence("阅读正文中断", boxes)
+        record_page_evidence(
+            "阅读正文中断",
+            boxes,
+            save_screenshot=not _LAST_OCR_CAPTURE_FAILED,
+        )
         if any(marker in text for text, _ in boxes for marker in CAPTCHA_MARKERS):
             raise ReadingBlockedByCaptcha("阅读中断后检测到验证码，停止翻页并等待人工")
         if reader_is_foreground():

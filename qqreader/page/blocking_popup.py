@@ -28,6 +28,8 @@ from __future__ import annotations
 
 from typing import Optional, Sequence, Tuple
 
+from .captcha_markers import CAPTCHA_MARKERS
+
 Box = Tuple[int, int, int, int]
 OcrBox = Tuple[str, Box]
 Target = Tuple[str, Tuple[int, int]]
@@ -48,7 +50,15 @@ SHELF_MARKERS = ("签到领赠币", "我的笔记", "时长兑赠币", "本周�
 REWARD_MARKERS = (
     "今日已获赠币", "看小视频领好礼", "玩游戏领赠币", "每日阅读领赠币", "签到提醒", "获奖记录",
 )
-BOOKSTORE_MARKERS = ("男生", "女生", "排行榜", "本周强推", "今日必读", "高分必读")
+BOOKSTORE_MARKERS = (
+    "男生", "女生", "同人", "出版", "会员", "听书", "免费",
+    "排行榜", "本周强推", "今日必读", "高分必读",
+)
+#: 弹窗自身即可确认遮挡的强特征文案：不依赖背景主页面透出文案或底栏可见性。
+EXPLICIT_POPUP_MARKERS = (
+    "安装新版本", "已下载新版本", "发现新版本", "版本更新", "立即升级",
+    "恭喜获得专属福利", "立即抢购",
+)
 
 #: 页面自带 X 的上下文。
 INVITE_SLOT_LABELS = ("待邀请",)
@@ -62,7 +72,6 @@ MINI_PLAYER_MIN_Y = 950
 BOTTOM_NAV_TABS = ("书架", "书城")
 BOTTOM_NAV_MIN_Y = 1150
 CENTER_TOLERANCE = 40
-CAPTCHA_MARKERS = ("安全验证", "拖动下方滑块", "拖动滑块", "滑动验证", "完成拼图")
 
 
 def _center(box: Box) -> Tuple[int, int]:
@@ -93,6 +102,10 @@ def _in_popup_zone(box: Box) -> bool:
     return POPUP_MIN_Y <= _center(box)[1] <= POPUP_MAX_Y
 
 
+def _has_explicit_popup_marker(text: str) -> bool:
+    return any(marker in text for marker in EXPLICIT_POPUP_MARKERS)
+
+
 def _is_page_owned_glyph(box: Box, boxes: Sequence[OcrBox]) -> bool:
     """X 属于页面本身（邀请头像 / 听书悬浮播放器），不是弹窗关闭按钮。"""
     cx, cy = _center(box)
@@ -121,9 +134,13 @@ def _is_page_owned_glyph(box: Box, boxes: Sequence[OcrBox]) -> bool:
 
 def find_blocking_popup(boxes: Sequence[OcrBox]) -> Optional[Target]:
     """返回要点的 (按钮文字, 中心点)；背景不是主页面或没有关闭按钮时返回 ``None``。"""
-    if not boxes or any(marker in _joined(boxes) for marker in CAPTCHA_MARKERS):
+    if not boxes:
         return None
-    if not is_planned_main_page(boxes):
+    joined = _joined(boxes)
+    if any(marker in joined for marker in CAPTCHA_MARKERS):
+        return None
+    explicit_popup = _has_explicit_popup_marker(joined)
+    if not explicit_popup and not is_planned_main_page(boxes):
         if not _has_bottom_nav(boxes):
             return None
         # 只剩底部导航：弹窗盖满了背景页，只认居中的 X。
@@ -138,7 +155,12 @@ def find_blocking_popup(boxes: Sequence[OcrBox]) -> Optional[Target]:
         return (centered[0][0], _center(centered[0][1])) if centered else None
     for label in DISMISS_LABELS:
         for text, box in boxes:
-            if text.strip() == label and _in_popup_zone(box):
+            # 底部更新确认框（如 V9.0.0）的「取消」位于 y≈1240，高于 POPUP_MIN_Y 即可命中；
+            # 非自证弹窗仍严格限定在 POPUP_MAX_Y 内避免误触底栏。
+            in_zone = (
+                _center(box)[1] >= POPUP_MIN_Y if explicit_popup else _in_popup_zone(box)
+            )
+            if text.strip() == label and in_zone:
                 return label, _center(box)
     glyphs = [
         (text.strip(), box)
@@ -156,12 +178,16 @@ def find_blocking_popup(boxes: Sequence[OcrBox]) -> Optional[Target]:
 
 def may_have_blocking_popup(texts: Sequence[str]) -> bool:
     """只有文本、没有坐标时的预检；为真时再重新截图用 :func:`find_blocking_popup` 确认。"""
-    return any(
+    if any(
         text.strip() in CLOSE_GLYPHS or text.strip() in DISMISS_LABELS for text in texts
-    )
+    ):
+        return True
+    joined = " ".join(text.replace(" ", "") for text in texts)
+    return _has_explicit_popup_marker(joined)
 
 
 __all__ = [
+    "EXPLICIT_POPUP_MARKERS",
     "find_blocking_popup",
     "is_planned_main_page",
     "may_have_blocking_popup",

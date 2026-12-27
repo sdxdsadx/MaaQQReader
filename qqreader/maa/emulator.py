@@ -560,7 +560,25 @@ def launch_instance(install: Installation, index: int, runner: Runner = subproce
     if not install.manager_path:
         return False
     if install.kind == KIND_MUMU:
-        _run(runner, [str(install.manager_path), "control", "-v", str(index), "launch"], timeout=60.0)
+        cmd = [str(install.manager_path), "control", "-v", str(index), "launch"]
+        if runner is subprocess.run:
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            except OSError:
+                return False
+            try:
+                proc.wait(timeout=15.0)
+            except subprocess.TimeoutExpired:
+                pass
+            return True
+        _run(runner, cmd, timeout=60.0)
         return True
     if install.kind == KIND_LDPLAYER:
         _run(runner, [str(install.manager_path), "launch", "--index", str(index)], timeout=60.0)

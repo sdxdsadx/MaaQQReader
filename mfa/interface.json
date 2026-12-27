@@ -109,6 +109,28 @@
             "repeat_count": 1
         },
         {
+            "name": "周日固定转盘抽奖",
+            "entry": "QQR_SundayLotteryFlow",
+            "description": "仅在周日业务日运行：底部抽奖回馈区完成每周5天听书（×1）与本周签满7天（×2），严禁触碰本月签满10天与连续签到180天。",
+            "default_check": true,
+            "option": [
+                "SundayLotteryFlow.settings"
+            ],
+            "repeatable": true,
+            "repeat_count": 1
+        },
+        {
+            "name": "每周阅读600分钟",
+            "entry": "QQR_WeeklyReadingFlow",
+            "description": "读取福利页每周阅读600分钟剩余时长，按本周剩余天数智能分摊补读并复核进展或领取+100赠币。",
+            "default_check": true,
+            "option": [
+                "WeeklyReadingFlow.settings"
+            ],
+            "repeatable": true,
+            "repeat_count": 1
+        },
+        {
             "name": "重新检查阅读奖励",
             "entry": "QQR_ClaimOneReward",
             "description": "通常无需勾选；阅读任务已自动领取，仅用于失败后重试。",
@@ -243,7 +265,7 @@
                 {
                     "name": "timeout_minutes",
                     "label": "任务超时（分钟）",
-                    "default": "30",
+                    "default": "36",
                     "pipeline_type": "string",
                     "verify": "^\\d+(\\.\\d+)?$",
                     "pattern_msg": "请输入非负数字，例如 35 或 0.5"
@@ -321,6 +343,78 @@
                     "custom_action_param": {
                         "task": "DailyLevelAdFlow",
                         "timeout_minutes": "{timeout_minutes}"
+                    }
+                }
+            }
+        },
+        "SundayLotteryFlow.settings": {
+            "type": "input",
+            "label": "周日固定转盘抽奖参数",
+            "inputs": [
+                {
+                    "name": "timeout_minutes",
+                    "label": "任务超时（分钟）",
+                    "default": "5",
+                    "pipeline_type": "string",
+                    "verify": "^\\d+(\\.\\d+)?$",
+                    "pattern_msg": "请输入非负数字，例如 35 或 0.5"
+                },
+                {
+                    "name": "force_any_day",
+                    "label": "非周日也执行",
+                    "description": "默认关闭（周一至周六自动跳过）；勾选后用于探测或手动核验。",
+                    "default": "false",
+                    "pipeline_type": "bool",
+                    "verify": "^(true|false)$",
+                    "pattern_msg": "请输入 true 或 false"
+                }
+            ],
+            "pipeline_override": {
+                "QQR_SundayLotteryFlow": {
+                    "custom_action_param": {
+                        "task": "SundayLotteryFlow",
+                        "timeout_minutes": "{timeout_minutes}",
+                        "force_any_day": "{force_any_day}"
+                    }
+                }
+            }
+        },
+        "WeeklyReadingFlow.settings": {
+            "type": "input",
+            "label": "每周阅读600分钟参数",
+            "inputs": [
+                {
+                    "name": "max_daily_minutes",
+                    "label": "单日补读上限（分钟）",
+                    "description": "避免单日耗时过长撞到外层硬超时。",
+                    "default": "75",
+                    "pipeline_type": "string",
+                    "verify": "^\\d+(\\.\\d+)?$",
+                    "pattern_msg": "请输入非负数字，例如 35 或 0.5"
+                },
+                {
+                    "name": "timeout_minutes",
+                    "label": "任务超时（分钟）",
+                    "default": "90",
+                    "pipeline_type": "string",
+                    "verify": "^\\d+(\\.\\d+)?$",
+                    "pattern_msg": "请输入非负数字，例如 35 或 0.5"
+                },
+                {
+                    "name": "book_title",
+                    "label": "小说书名",
+                    "description": "书架上可见的书名关键词，多个用 / 分隔；默认与每日阅读一致。",
+                    "default": "宇智波",
+                    "pipeline_type": "string"
+                }
+            ],
+            "pipeline_override": {
+                "QQR_WeeklyReadingFlow": {
+                    "custom_action_param": {
+                        "task": "WeeklyReadingFlow",
+                        "max_daily_minutes": "{max_daily_minutes}",
+                        "timeout_minutes": "{timeout_minutes}",
+                        "book_title": "{book_title}"
                     }
                 }
             }
@@ -414,7 +508,7 @@
                     "option": {
                         "DailyGameFlow.settings": {
                             "duration_minutes": "25",
-                            "timeout_minutes": "30"
+                            "timeout_minutes": "36"
                         }
                     }
                 },
@@ -442,6 +536,27 @@
                     "option": {
                         "DailyLevelAdFlow.settings": {
                             "timeout_minutes": "15"
+                        }
+                    }
+                },
+                {
+                    "name": "周日固定转盘抽奖",
+                    "enabled": true,
+                    "option": {
+                        "SundayLotteryFlow.settings": {
+                            "timeout_minutes": "5",
+                            "force_any_day": "false"
+                        }
+                    }
+                },
+                {
+                    "name": "每周阅读600分钟",
+                    "enabled": true,
+                    "option": {
+                        "WeeklyReadingFlow.settings": {
+                            "max_daily_minutes": "75",
+                            "timeout_minutes": "90",
+                            "book_title": "宇智波"
                         }
                     }
                 },
@@ -512,6 +627,14 @@
                 },
                 {
                     "name": "等级页广告每日流程",
+                    "enabled": false
+                },
+                {
+                    "name": "周日固定转盘抽奖",
+                    "enabled": false
+                },
+                {
+                    "name": "每周阅读600分钟",
                     "enabled": false
                 },
                 {

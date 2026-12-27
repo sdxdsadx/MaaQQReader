@@ -41,7 +41,7 @@
         "custom_action_param": {
             "task": "DailyGameFlow",
             "duration_minutes": 25.0,
-            "timeout_minutes": 30
+            "timeout_minutes": 36
         }
     },
     "QQR_DailyAdFlow": {
@@ -66,6 +66,25 @@
         "custom_action_param": {
             "task": "DailyLevelAdFlow",
             "timeout_minutes": 15
+        }
+    },
+    "QQR_SundayLotteryFlow": {
+        "action": "Custom",
+        "custom_action": "QQReaderRunTask",
+        "custom_action_param": {
+            "task": "SundayLotteryFlow",
+            "timeout_minutes": 5,
+            "force_any_day": false
+        }
+    },
+    "QQR_WeeklyReadingFlow": {
+        "action": "Custom",
+        "custom_action": "QQReaderRunTask",
+        "custom_action_param": {
+            "task": "WeeklyReadingFlow",
+            "max_daily_minutes": 75.0,
+            "timeout_minutes": 90,
+            "book_title": "宇智波"
         }
     },
     "QQR_ClaimOneReward": {

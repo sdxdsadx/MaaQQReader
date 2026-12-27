@@ -15,7 +15,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import json
 import os
 import subprocess
@@ -28,7 +27,7 @@ if str(Path(__file__).resolve().parents[1]) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from qqreader.gui.task_catalog import default_timeout_minutes
-from qqreader.runner.exit_codes import describe_exit_code
+from qqreader.runner.exit_codes import EXIT_BLOCKED_BY_CAPTCHA, describe_exit_code
 from qqreader.workflow import (
     DailyFlowRecorder,
     DailyFlowRun,
@@ -134,7 +133,7 @@ def task_timeout_minutes(task: str, extra: list[str] | None = None) -> float:
         idx = args.index("--duration-minutes")
         if idx + 1 < len(args):
             try:
-                return max(8.0, float(args[idx + 1]) + 6.0)
+                return max(8.0, float(args[idx + 1]) + 14.0)
             except ValueError:
                 pass
     if task in ("DailyReadingFlow", "DailyAudiobookFlow") and "--minutes" in args:
@@ -145,6 +144,15 @@ def task_timeout_minutes(task: str, extra: list[str] | None = None) -> float:
                 return max(8.0, float(args[idx + 1]) + buffer_min)
             except ValueError:
                 pass
+    if task == "WeeklyReadingFlow" and "--max-daily-minutes" in args:
+        idx = args.index("--max-daily-minutes")
+        if idx + 1 < len(args):
+            try:
+                return max(15.0, float(args[idx + 1]) + 15.0)
+            except ValueError:
+                pass
+    if task == "SundayLotteryFlow":
+        return default_timeout_minutes(task, default=5.0)
     return default_timeout_minutes(task, default=30.0)
 
 
@@ -217,6 +225,8 @@ def _main() -> int:
     ap.add_argument("--skip-ad", action="store_true")
     ap.add_argument("--skip-level-ad", action="store_true")
     ap.add_argument("--skip-external-app", action="store_true")
+    ap.add_argument("--skip-sunday-lottery", action="store_true")
+    ap.add_argument("--skip-weekly-reading", action="store_true")
     ap.add_argument("--force", action="store_true", help="忽略当日成功记录, 强制重跑所选任务")
     ap.add_argument("--plan-only", action="store_true", help="仅显示当日剩余任务, 不操作设备")
     ap.add_argument("--game-minutes", type=int, default=22,
@@ -237,6 +247,13 @@ def _main() -> int:
         plan.append(("DailyLevelAdFlow", []))
     if not args.skip_external_app:
         plan.append(("DailyExternalAppFlow", []))
+    if not args.skip_sunday_lottery:
+        from qqreader.tasks.sunday_lottery import is_sunday_business_day
+
+        if args.force or is_sunday_business_day():
+            plan.append(("SundayLotteryFlow", ["--force"] if args.force else []))
+    if not args.skip_weekly_reading:
+        plan.append(("WeeklyReadingFlow", []))
 
     from qqreader.config import load_config
     from qqreader.daily_plan import completed_today
@@ -327,6 +344,8 @@ def _main() -> int:
         print(f"{step.state.value:<10} {step.snapshot.task_key} ({duration:.0f}s)")
     print(f"流水线状态：{flow.state.value}")
     print(f"流水线记录：{record_path}")
+    if flow.state is FlowRunState.BLOCKED_BY_CAPTCHA:
+        return EXIT_BLOCKED_BY_CAPTCHA
     return 0 if flow.state is FlowRunState.SUCCEEDED else 1
 
 
@@ -337,10 +356,15 @@ def main() -> int:
     from qqreader.config import load_config
     from qqreader.emulator_cleanup import shutdown_emulator
     machine = load_config(CONFIG).machine
+    code: int | None = None
     try:
-        return _main()
+        code = _main()
+        return code
     finally:
-        shutdown_emulator(machine)
+        if code == EXIT_BLOCKED_BY_CAPTCHA:
+            print("[验证码] 保留模拟器与验证码现场，需人工处理；不执行退出清理。", flush=True)
+        else:
+            shutdown_emulator(machine)
 
 
 if __name__ == "__main__":

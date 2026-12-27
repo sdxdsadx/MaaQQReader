@@ -47,7 +47,7 @@ tasks:
     feature_overrides: {}
   DailyGameFlow:
     enabled: true
-    timeout_seconds: 1800
+    timeout_seconds: 2160
     retry: 3
     feature_overrides: {}
   DailyLevelAdFlow:
@@ -58,5 +58,15 @@ tasks:
   DailyExternalAppFlow:
     enabled: true
     timeout_seconds: 300
+    retry: 2
+    feature_overrides: {}
+  SundayLotteryFlow:
+    enabled: true
+    timeout_seconds: 300
+    retry: 2
+    feature_overrides: {}
+  WeeklyReadingFlow:
+    enabled: true
+    timeout_seconds: 5400
     retry: 2
     feature_overrides: {}

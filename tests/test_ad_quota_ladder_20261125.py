@@ -8,7 +8,7 @@
 
 覆盖：
   ① 额度按运行分账：两次运行各自有 close_ladder 3 次 / deadpage 2 次；
-  ② 每日总上限生效（close_ladder 12、deadpage 6），旧批键令牌计入当日上限；
+  ② 每日总上限生效（close_ladder 18、deadpage 8，2026-12-05 由 12/6 上调），旧批键令牌计入当日上限；
   ③ 右上 X 点击 ≤ MAX_X_CLICKS(2)，台账/日志写 X轮数；
   ④ left_arrow 每次点击前重新定位（uiautomator 优先、OCR 补充），同级重试一次，
      两次都失败才降级 BACK；台账逐次记 activity 前后对照；
@@ -95,7 +95,7 @@ class QuotaPerRunTests(unittest.TestCase):
                                         run_id="100200-1")
             run_b = flow.RunDailyBudget("close_ladder", directory=tmp, batch=BATCH,
                                         run_id="103229-2")
-            self.assertEqual((run_a.run_limit, run_a.daily_limit), (3, 12))
+            self.assertEqual((run_a.run_limit, run_a.daily_limit), (3, 18))
             self.assertEqual([run_a.claim() for _ in range(4)], [True] * 3 + [False])
             self.assertEqual(run_a.last_denied_scope, "run")      # 卡在本次运行
             # 第二次运行不受第一次运行的影响：照样 3 次
@@ -114,7 +114,7 @@ class QuotaPerRunTests(unittest.TestCase):
                                         run_id="a")
             run_b = flow.RunDailyBudget("deadpage", directory=tmp, batch=BATCH,
                                         run_id="b")
-            self.assertEqual((run_a.run_limit, run_a.daily_limit), (2, 6))
+            self.assertEqual((run_a.run_limit, run_a.daily_limit), (2, 8))
             self.assertEqual([run_a.claim() for _ in range(3)], [True, True, False])
             self.assertEqual([run_b.claim() for _ in range(3)], [True, True, False])
             names = {p.name for p in Path(tmp).iterdir()}
@@ -135,29 +135,29 @@ class QuotaPerRunTests(unittest.TestCase):
 
 # --------------------------------------------------------- ② 每日总上限
 class QuotaDailyCapTests(unittest.TestCase):
-    def test_daily_close_ladder_cap_of_twelve_stops_a_fresh_run(self):
+    def test_daily_close_ladder_cap_of_eighteen_stops_a_fresh_run(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for n in range(4):                      # 4 次运行 × 3 = 12
+            for n in range(6):                      # 6 次运行 × 3 = 18（12-05 由 12 上调）
                 run = flow.RunDailyBudget("close_ladder", directory=tmp, batch=BATCH,
                                           run_id=f"run{n}")
                 self.assertEqual([run.claim() for _ in range(3)], [True] * 3)
             fresh = flow.RunDailyBudget("close_ladder", directory=tmp, batch=BATCH,
-                                        run_id="run5")
+                                        run_id="run7")
             self.assertFalse(fresh.claim())
             self.assertEqual(fresh.last_denied_scope, "daily")
             self.assertEqual(fresh.run_used(), 0)    # 被每日上限挡住时不白占本次格子
-            self.assertEqual(fresh.daily_used(), 12)
+            self.assertEqual(fresh.daily_used(), 18)
             self.assertEqual(flow._quota_note(fresh),
                              ("daily", "当天额度已耗尽，需人工重置"))
 
-    def test_daily_deadpage_cap_of_six(self):
+    def test_daily_deadpage_cap_of_eight(self):
         with tempfile.TemporaryDirectory() as tmp:
             granted = 0
             for n in range(5):
                 run = flow.RunDailyBudget("deadpage", directory=tmp, batch=BATCH,
                                           run_id=f"r{n}")
                 granted += sum(run.claim() for _ in range(2))
-            self.assertEqual(granted, 6)
+            self.assertEqual(granted, 8)
             self.assertEqual(run.last_denied_scope, "daily")
 
     def test_legacy_batch_tokens_count_against_todays_cap(self):
@@ -177,8 +177,16 @@ class QuotaDailyCapTests(unittest.TestCase):
             self.assertEqual(dead.last_denied_scope, "run")
             dead2 = flow.RunDailyBudget("deadpage", directory=tmp, batch=BATCH,
                                         run_id="y")
-            self.assertEqual([dead2.claim() for _ in range(2)], [True, False])
-            self.assertEqual(dead2.last_denied_scope, "daily")
+            # 2026-12-05：每日上限 6 → 8；3 个旧令牌 + 本次 2 个之后还剩 3 个格子
+            self.assertEqual([dead2.claim() for _ in range(2)], [True, True])
+            self.assertEqual(dead2.daily_used(), 7)
+            dead3 = flow.RunDailyBudget("deadpage", directory=tmp, batch=BATCH,
+                                        run_id="z")
+            self.assertTrue(dead3.claim())                 # 第 8 个（最后一个）格子
+            dead4 = flow.RunDailyBudget("deadpage", directory=tmp, batch=BATCH,
+                                        run_id="w")
+            self.assertFalse(dead4.claim())
+            self.assertEqual(dead4.last_denied_scope, "daily")
             self.assertTrue((Path(tmp) / f"close_ladder_{BATCH}_1.token").exists())
 
     def test_residue_budget_is_unchanged(self):
@@ -353,7 +361,7 @@ class DeniedTests(unittest.TestCase):
     def test_denied_ladder_writes_scope_and_attempted_false_and_touches_nothing(self):
         client = Mock()
         with tempfile.TemporaryDirectory() as tmp:
-            for i in range(1, 13):
+            for i in range(1, 19):
                 (Path(tmp) / f"daily_close_ladder_20261125_{i}.token").write_text("x\n")
             ladder = flow.RunDailyBudget("close_ladder", directory=tmp, batch=BATCH,
                                          run_id="r")
@@ -389,7 +397,7 @@ class DeniedTests(unittest.TestCase):
     def test_denied_deadpage_restart_records_scope_and_never_restarts(self):
         client = Mock()
         with tempfile.TemporaryDirectory() as tmp:
-            for i in range(1, 7):
+            for i in range(1, 9):
                 (Path(tmp) / f"daily_deadpage_20261125_{i}.token").write_text("x\n")
             dead = flow.RunDailyBudget("deadpage", directory=tmp, batch=BATCH,
                                        run_id="r")
