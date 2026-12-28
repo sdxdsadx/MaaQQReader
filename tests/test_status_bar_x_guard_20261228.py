@@ -111,3 +111,22 @@ def test_webview_landing_close_ignores_status_bar_icons_but_keeps_header_close()
         ("反馈", (651, 52, 49, 33)),
     ]
     assert webview_landing_close(valid_header) == (113, 50, 37, 36)
+
+
+def test_mvp_ad_flow_find_back_button_ignores_status_bar_glyphs() -> None:
+    """scripts/mvp_ad_flow.py 的 find_back_button 同样必须排除 y<=35 状态栏图标。"""
+    import scripts.mvp_ad_flow as flow
+
+    rows = [
+        ("3:59", (6, 2, 84, 27)),
+        ("<", (40, 8, 20, 20)),
+        ("く", (88, 6, 24, 20)),
+        ("く", (36, 48, 30, 40)),
+    ]
+    assert flow.find_back_button(rows) == ((51, 68), "く")
+
+    only_statusbar = [
+        ("3:59", (6, 2, 84, 27)),
+        ("<", (40, 8, 20, 20)),
+    ]
+    assert flow.find_back_button(only_statusbar) == (flow.LEFT_BACK, "fallback")

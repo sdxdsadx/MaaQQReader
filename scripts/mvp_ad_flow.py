@@ -1509,7 +1509,8 @@ def find_back_button(rows):
             continue
         x, y, w, h = box
         cx, cy = x + w // 2, y + h // 2
-        if cy <= 220 and cx <= 300:          # 只在左上角区域取
+        # 720x1280 顶部 y<=35 为 Android 状态栏，排除通知图标被误识为 </く 导致误点状态栏。
+        if y > 35 and cy <= 220 and cx <= 300:          # 只在左上角区域取
             cands.append((cy, cx, cx, cy, t))
     if cands:
         cands.sort()
