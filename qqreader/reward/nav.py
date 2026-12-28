@@ -383,8 +383,14 @@ def goto_reward_page_result(
         if _contains_any(text, _REWARD_MARKERS):
             return reached()
 
+        # 720x1280 顶部 y<=35 为 Android 状态栏（2026-12-28 实机把通知图标误识为 X），
+        # 不能当作页面/广告关闭按钮点击。
         close = next(
-            (item for item in boxes if item[0].strip() in _CLOSE_TEXTS and item[1][1] < 400),
+            (
+                item
+                for item in boxes
+                if item[0].strip() in _CLOSE_TEXTS and 35 < item[1][1] < 400
+            ),
             None,
         )
         if close is not None:
@@ -551,8 +557,14 @@ def back_to_reward(
         if _tap_blocking_popup(client, boxes):
             _sleep(settle_seconds, sleep)
             continue
+        # 720x1280 顶部 y<=35 为 Android 状态栏（2026-12-28 实机把通知图标误识为 X），
+        # 不能当作页面/广告关闭按钮点击。
         close = next(
-            (item for item in boxes if item[0].strip() in _CLOSE_TEXTS and item[1][1] < 400),
+            (
+                item
+                for item in boxes
+                if item[0].strip() in _CLOSE_TEXTS and 35 < item[1][1] < 400
+            ),
             None,
         )
         if close is not None:

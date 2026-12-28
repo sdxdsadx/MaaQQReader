@@ -21,6 +21,23 @@
 
 ---
 
+## 2026-12-28 · 排除 Android 状态栏图标误识为 X/返回箭头（导航 & 等级页广告 WebView 出口）
+
+**触发**：2026-12-28 AUTO-MAS 12:00 巡检与补跑 `daily_20261228_131538_b84454bb.json`（`01-DailyReadingFlow-1` 诊断 `nav_20261228_135321_600190_unknown_page`、`06-DailyLevelAdFlow-1` 失败记录 `DailyLevelAdFlow_20261228_155914.json`）。
+
+| 任务/模块 | 现象 | 根因 | 修改 |
+| --- | --- | --- | --- |
+| `qqreader/reward/nav.py` | `DailyReadingFlow` 第 1 次读满 35 分钟后无法进入奖励页（连续 12 步停在 `书架`，exit=2） | `goto_reward_page_result()` / `back_to_reward()` 过滤顶部 `X` 仅判断 `y < 400`，未排除 Android 状态栏（720×1280 下 `y <= 35`），把通知栏图标 `("X", (55, 6, 28, 22))` 连续误点 12 次，未走到 `签到领赠币>` 入口与 `BACK` 键 | `goto_reward_page_result()` 与 `back_to_reward()` 收紧顶部关闭字符纵坐标为 `35 < item[1][1] < 400` |
+| `qqreader/tasks/level_ad.py` | `DailyLevelAdFlow` 运营商落地页退出失败（`LEVEL_AD_INCOMPLETE: 未填写手机号`） | `webview_landing_close()` 仅判断 `box[1] < 110`，把状态栏红底通知图标 `("X", (90, 6, 30, 20))` 当作页头关闭钮连续点击 3 次，跳过 `BACK` 兜底 | `webview_landing_close()` 的 `X` 与返回箭头匹配均对齐 `blank_shop_ad_close()` 收紧为 `35 < box[1] < 110` |
+
+**改动文件**：`qqreader/reward/nav.py`、`qqreader/tasks/level_ad.py`、`tests/test_status_bar_x_guard_20261228.py`、`CHANGELOG.md`
+**验证**：`E:\MaaQQReader\.venv\Scripts\python.exe -m pytest tests/test_status_bar_x_guard_20261228.py tests/test_reward_nav_diag_20261211.py tests/test_qqr_level_ad_manual_chain_20261108.py tests/test_qqr_level_ad_thirdparty_landing_20261110.py tests/test_qqr_level_ad_landing_20261110.py tests/test_qqr_level_ad_login_wall_20261110.py tests/test_level_ad_product_landing_20261204.py tests/test_level_ad_live_retention_20261210.py tests/test_daily_20261109.py` 109 项全过（`109 passed in 1.75s`）；`E:\MaaQQReader` 全量 `pytest` 无新增失败（仅原有 6 项基线失败：`test_ad_round_regressions.py`×2、`test_issue15_reward_nav.py` 滑块缺失夹具/解包×2、`test_issue2_offerwall.py`×1、`test_qqr27_ad_flow.py`×1）。本次代码改动尚未单独再重跑实机 `DailyLevelAdFlow` 验证，将在下轮实机验证。
+**未覆盖 / 遗留**：当日本次 `DailyReadingFlow-2` 实机已恢复并终局 `DailyCoinsCheck` 达 `164 > 150` 判绿；`DailyLevelAdFlow` 在改后未二次实机重跑；另有历史未跟踪文件留存工作区未纳入本提交。
+**分支**：`antigravity/qqr-statusbar-x-guard-20261228`
+**回滚**：`git revert <commit>` 或 `git checkout antigravity/tune-timeouts-20261129`
+
+---
+
 ## 2026-12-23 · 日常巡检实机修复（福利页/等级页「完成小视频任务·去完成」文案·阅读页自动恢复退避·16周年书城子页导航）
 
 **触发**：2026-12-23 AUTO-MAS 12:00 日常巡检及补跑实机流水（`daily_20261223_080115_092f327d.json`、`daily_20261223_124644_fe92000c.json`、`daily_20261223_144004_e6198916.json`、`nav_20261223_171145_388603_unknown_page`、`auto_read.log`）。

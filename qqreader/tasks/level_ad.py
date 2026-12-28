@@ -231,7 +231,7 @@ def webview_landing_close(boxes):
     glyphs = [
         box for text, box in boxes
         if text.strip().upper() in {"X", "×", "✕", "╳"}
-        and box[1] < 110 and 10 <= box[0] <= 220
+        and 35 < box[1] < 110 and 10 <= box[0] <= 220
     ]
     if glyphs:
         # 同一排还有返回箭头 `く`；X 在它右侧，取最右的那个。
@@ -241,7 +241,8 @@ def webview_landing_close(boxes):
     # 可点出口，只能空转到「等级广告单条等待超时」。箭头类字形统一收进来。
     backs = [
         box for text, box in boxes
-        if text.strip() in {"<", "く", "〈", "‹", "←", "⟵", "＜", "«"} and box[1] < 110
+        if text.strip() in {"<", "く", "〈", "‹", "←", "⟵", "＜", "«"}
+        and 35 < box[1] < 110
     ]
     return backs[0] if backs else None
 
