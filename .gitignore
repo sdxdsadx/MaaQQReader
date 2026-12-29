@@ -32,6 +32,7 @@ screenshots/
 runtime/
 configs/runtime/
 configs/*.local.json
+configs/*.probe_*.json
 
 # 通用缓存与模拟器残留
 cache/
