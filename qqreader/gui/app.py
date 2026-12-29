@@ -153,8 +153,8 @@ class QQReaderGui:
         self._build_main_panes()
         self._bind_shortcuts()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
-        self.root.after(100, self._drain_log_queue)
-        self.root.after(1000, self._tick_elapsed)
+        self._log_after_id: Optional[str] = self.root.after(100, self._drain_log_queue)
+        self._elapsed_after_id: Optional[str] = self.root.after(1000, self._tick_elapsed)
         self._log(
             "GUI 已启动。日常使用只需点击「一键执行今日任务」；"
             "需要调试时可选择1分钟试跑或单独运行任务。"
@@ -1106,7 +1106,7 @@ class QQReaderGui:
         targets = candidate_addresses(
             self._configured_adb_address,
             saved=self._adb_override,
-            extra=mumu_default_addresses(),
+            extra=mumu_default_addresses(only_open=True),
         )
         self._log("[模拟器] 正在扫描：" + "、".join(targets))
         self._device_hint_var.set("扫描中…")
@@ -1905,7 +1905,7 @@ class QQReaderGui:
             self._update_current_label()
             if self._serial_run is not None and self._busy:
                 self._refresh_steps_view()
-        self.root.after(1000, self._tick_elapsed)
+        self._elapsed_after_id = self.root.after(1000, self._tick_elapsed)
 
     # ------------------------------------------------------------- 进程管理
 
@@ -1986,7 +1986,7 @@ class QQReaderGui:
                 if line.startswith("[reason] "):
                     self._process_reason = line.removeprefix("[reason] ")
                 self._log(line)
-        self.root.after(100, self._drain_log_queue)
+        self._log_after_id = self.root.after(100, self._drain_log_queue)
 
     def _on_process_finished(self, code: int) -> None:
         self._busy = False
@@ -2034,6 +2034,17 @@ class QQReaderGui:
             self._log(f"[停止失败] {exc}")
         self._set_status("正在停止…")
 
+    def cancel_timers(self) -> None:
+        """取消周期性 after 回调，避免窗口销毁或测试回收后残留悬空定时器。"""
+        for attr in ("_log_after_id", "_elapsed_after_id"):
+            timer_id = getattr(self, attr, None)
+            if timer_id is not None:
+                try:
+                    self.root.after_cancel(timer_id)
+                except tk.TclError:
+                    pass
+                setattr(self, attr, None)
+
     def _on_close(self) -> None:
         """关闭窗口时若仍有子进程在跑，先确认并终止，避免残留后台任务。"""
         if self._process is not None and self._process.poll() is None:
@@ -2044,6 +2055,7 @@ class QQReaderGui:
             self._closing_after_task = True
             self._stop_process()
             return
+        self.cancel_timers()
         if self._serial_run is not None and self._serial_run.state is FlowRunState.RUNNING:
             self._stop_serial_run()
         else:
@@ -2154,7 +2166,10 @@ class CoverCaptureDialog:
         ).pack(fill=tk.X, padx=12, pady=6)
         buttons = tk.Frame(top, bg=theme.SURFACE)
         buttons.pack(fill=tk.X, padx=12, pady=(0, 12))
-        ttk.Button(buttons, text="取消", command=top.destroy, style="Toolbar.TButton").pack(
+        self._closed = False
+        self._capture_thread: Optional[threading.Thread] = None
+        top.protocol("WM_DELETE_WINDOW", self.close)
+        ttk.Button(buttons, text="取消", command=self.close, style="Toolbar.TButton").pack(
             side=tk.RIGHT
         )
         ttk.Button(buttons, text="保存封面", command=self._save, style="Primary.TButton").pack(
@@ -2165,7 +2180,16 @@ class CoverCaptureDialog:
         )
         self._capture()
 
+    def close(self) -> None:
+        self._closed = True
+        try:
+            self._top.destroy()
+        except tk.TclError:
+            pass
+
     def _capture(self) -> None:
+        if self._closed:
+            return
         self._status_var.set(f"正在截图 {self._address} …")
 
         def worker() -> None:
@@ -2174,12 +2198,15 @@ class CoverCaptureDialog:
                 error = ""
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 png, error = None, str(exc)
+            if self._closed:
+                return
             try:
-                self._top.after(0, lambda: self._show(png, error))
+                self._top.after(0, lambda: None if self._closed else self._show(png, error))
             except (tk.TclError, RuntimeError):
                 pass  # 对话框已关闭或主循环已退出
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._capture_thread = threading.Thread(target=worker, daemon=True)
+        self._capture_thread.start()
 
     def _show(self, png: Optional[bytes], error: str) -> None:
         if png is None:

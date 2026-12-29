@@ -105,7 +105,11 @@ NON_SHELF_MARKERS = (
 # 停在奖励页，被判成书架 → 白名单拒绝 exit 3）。
 REWARD_PAGE_MARKERS = ("今日已获赠币", "每日阅读领赠币", "看小视频领好礼", "签到提醒", "获奖记录")
 # 书城首页/排行榜的频道与榜单文案；命中 2 个以上即判定为书城，不是书架。
-BOOKSTORE_MARKERS = ("男生", "女生", "排行榜", "本周强推", "今日必读", "高分必读")
+# 与 qqreader/reward/nav.py::_BOOKSTORE_MARKERS 保持同步（含 16 周年子页词）。
+BOOKSTORE_MARKERS = (
+    "男生", "女生", "同人", "出版", "听书", "免费",
+    "排行榜", "本周强推", "今日必读", "高分必读", "书库", "全场听书得赠币",
+)
 # 回书架时确认不了页面的受控重试次数（每次都重新截图确认）。
 SHELF_CONFIRM_ATTEMPTS = 3
 SHELF_RECHECK_SECONDS = 3.0
@@ -333,9 +337,16 @@ def ocr_boxes() -> list[tuple[str, tuple[int, int, int, int]]]:
 def find_text(
     boxes: list[tuple[str, tuple[int, int, int, int]]], needle: str
 ) -> tuple[str, tuple[int, int, int, int]] | None:
-    """在 OCR 结果里找包含 needle 的框（忽略空白差异）。"""
+    """在 OCR 结果里找包含 needle 的框（忽略空白差异）。
+
+    单字符关闭符号（×/X/x）强制排除 Android 状态栏（720x1280 下 y<=35），
+    防止把系统通知图标误点为弹窗关闭按钮。
+    """
     compact = needle.replace(" ", "")
+    is_single_close = compact in {"×", "X", "x"}
     for text, box in boxes:
+        if is_single_close and box[1] <= 35:
+            continue
         if compact and compact in text.replace(" ", ""):
             return text, box
     return None

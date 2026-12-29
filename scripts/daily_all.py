@@ -77,55 +77,6 @@ def bind_mumu_device(machine) -> str:
     return address
 
 
-def _find_nearby_claim(boxes, card_markers=("每日听书", "已听")):
-    """返回与目标任务卡同一行的领取按钮 OCR 框；已在奖励页也可调用。"""
-    cards = [item for item in boxes if any(marker in item[0] for marker in card_markers)]
-    claims = [item for item in boxes if item[0].strip() in {"领取", "立即领取"}]
-    for _card_text, card_box in cards:
-        nearby = [item for item in claims if abs(item[1][1] - card_box[1]) < 150]
-        if nearby:
-            return nearby[0]
-    return None
-
-
-def _audiobook_reward_done(boxes) -> bool:
-    cards = [item for item in boxes if "每日听书" in item[0] or "已听" in item[0]]
-    done = [
-        item
-        for item in boxes
-        if "已领20赠币" in item[0] or item[0].strip() == "明日再来"
-    ]
-    return any(abs(status[1][1] - card[1][1]) < 150 for card in cards for status in done)
-
-
-def _find_audiobook_float_close(boxes):
-    """在书架页定位听书悬浮条的关闭按钮。
-
-    悬浮条位于左下角，OCR 通常只识别出 ``X``/``×``；限定位置可避免误点
-    奖励页邀请区域中的同名字符。
-    """
-    candidates = [
-        item
-        for item in boxes
-        if item[0].strip().lower() in {"x", "×"}
-        and item[1][0] < 300
-        and item[1][1] > 850
-    ]
-    return max(candidates, key=lambda item: item[1][0], default=None)
-
-
-def _find_shelf_reward_entry(boxes):
-    """定位书架顶部的阅读时长/赠币奖励入口，兼容动态金额文案。"""
-    candidates = [
-        item
-        for item in boxes
-        if item[1][1] < 350
-        and "赠币" in item[0]
-        and ("领" in item[0] or "兑" in item[0])
-    ]
-    return max(candidates, key=lambda item: item[1][0], default=None)
-
-
 def task_timeout_minutes(task: str, extra: list[str] | None = None) -> float:
     """按任务类型与时长参数计算合适的单任务超时（分钟），避免短任务空等 40 分钟。"""
     args = list(extra or [])

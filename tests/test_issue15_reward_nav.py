@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any, List, Mapping, Sequence, Tuple
 
 import numpy as np
+import pytest
 
 from qqreader.captcha import slide
 from qqreader.maa import RecoResult
@@ -248,10 +249,11 @@ def test_live_snap_detects_saved_png_not_raw_screenshot_data(monkeypatch, tmp_pa
     monkeypatch.setattr(live, "OUT", tmp_path)
     monkeypatch.setattr(live, "detect_slide", lambda data: seen.append(data) or "detected")
 
-    detection, texts = live.snap(SnapClient(), "fixture")
+    detection, texts, saved_data = live.snap(SnapClient(), "fixture")
 
     assert detection == "detected"
     assert texts == ["安全验证"]
+    assert saved_data == expected_png
     assert seen == [expected_png]
     assert (tmp_path / "autocap_fixture.png").read_bytes() == expected_png
     assert expected_png != shot.data
@@ -265,6 +267,8 @@ def test_detect_slide_accepts_real_captcha_fixture() -> None:
         / "ad_watch"
         / "captcha_now.png"
     )
+    if not fixture.is_file():
+        pytest.skip("本机缺少 gitignored 验证码样本 runtime/screenshots/ad_watch/captcha_now.png")
 
     detection = slide.detect_slide(fixture.read_bytes())
 

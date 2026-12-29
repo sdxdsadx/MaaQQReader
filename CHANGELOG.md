@@ -21,6 +21,51 @@
 
 ---
 
+## 2026-12-29 · 全链路排障整改、运行时归并、8层测试补齐与实机联调
+
+**触发**：2026-12-29 全链路架构/脚本/日志/外部联动审计及实机完整调试（全量 6 域备份点 `E:\MaaQQReader_backup_20261229_2250\`；前序杂物清理与 20 份有效未跟踪文件入库已提交于 `31eb841`）。
+
+| 任务/模块 | 现象 | 根因 | 修改 |
+| --- | --- | --- | --- |
+| 测试隔离与历史 6 项红测 / Tk 线程泄漏 | 全量 `pytest` 存在 6 项旧失败、写污染 `runtime/`，以及 `CoverCaptureDialog` 退出触发 `Tcl_AsyncDelete` 与 `Variable.__del__` 警告 | 测试直写生产路径；后台守护线程在窗口销毁后回调 `after()`；4 份旧测试与文档未对齐 35s 常量与回退周期 | 新增 `tests/conftest.py`（自动重定向运行时写路径 + `runtime/` 与 `configs/runtime/` 写保护金丝雀）；`qqreader/gui/app.py` 增加 `cancel_timers()` 与 `CoverCaptureDialog.close()` 线程回收；更新 `tests/test_gui_user_click_flow.py`、`tests/test_book_device_selection.py`、`tests/test_daily_popups.py`（原始字符串）及 `tests/test_ad_round_regressions.py`、`tests/test_qqr27_ad_flow.py`、`tests/test_issue2_offerwall.py`、`tests/test_issue15_reward_nav.py`、`docs/tasks.md` |
+| P0 运行态缺陷修复 | 状态栏通知图标误点、`BOOKSTORE_MARKERS` 漂移、周脉冲拉起模拟器静默失败、设备扫描漏实例 4、游戏 ROI 高越界、全局 `adb kill-server` 误伤并行模拟器、`mvp_daily.py` 与 `run_task.py` 硬编码落盘路径 | 720×1280 顶部 `y <= 35` 未过滤；`run_weekly_burst.py` 传入 `kind="mumu"` 而非 `KIND_MUMU="mumu12"` 导致 `launch_instance` 返回 `False`；ROI 误写 `(0,800,720,1280)`（应为高度 `480`）；`adb_guard.py` 调用全局 `kill-server` | 补齐 `y > 35` 下界（`scripts/mvp_ad_flow.py`、`scripts/auto_read_30min.py`、`qqreader/tasks/ad.py`）；同步 `BOOKSTORE_MARKERS`（`scripts/auto_read_30min.py`）；`scripts/run_weekly_burst.py` 改用非阻塞 `launch_instance(kind=KIND_MUMU)` 并校验返回值 + `FALLBACK_RECORD_DIR`；`qqreader/gui/device.py` 扫描扩至 8 实例并加 `only_open=True`；修正 ROI `(0,800,720,480)`（`qqreader/maa/factory.py`、`scripts/run_game_flow.py`、`scripts/run_task.py`、`qqreader/tasks/game.py`）；`scripts/adb_guard.py` 改定向 `disconnect` + `reconnect offline`；`scripts/mvp_daily.py` 动态 `LOG_DIR / "mvp_daily.txt"`、`scripts/run_task.py` 新增 `_fallback_record_dir()` |
+| 实机新检出缺陷（`用户等级页` 与诊断泄漏） | `DailyLevelAdFlow` 结束后停留在「用户等级 / 等级福利 / 提升等级」子页，导致后续 `DailyExternalAppFlow`、`SundayLotteryFlow` 连续 `unknown_page` 失败，且 `external_app.py` 泄漏 3 个 `nav_diag` 目录至生产目录 | `qqreader/reward/nav.py` 无用户等级子页分类与返回分支；`qqreader/tasks/external_app.py:163,338` 调用 `goto_reward_page()` 未传 `diag_dir` | `qqreader/reward/nav.py` 新增 `_LEVEL_MARKERS`、`"用户等级页"` 分类与 `click_key(4)` 返回分支并补 `tests/test_golden_replay_202612.py` 回归；`qqreader/tasks/external_app.py:163,338` 显式传入 `diag_dir=Path(machine.screenshot_dir) / "nav_diag"` |
+| 双运行时无损归并、跨仓同步与死代码/文档整理 | `configs/runtime/` 与 `runtime/` 双轨分裂、外部脚本与 skill 仍含旧路径/PySide6 描述、存在零调用死代码、打包脚本漏 `run_weekly_burst.py` | 历史路径迁移不彻底 | 无损合并 `configs/runtime/`（5,901）+ `runtime/`（2,888）→ `runtime/`（8,789 文件，旧 `maafw.log` 保留为 `maafw.legacy_20261204_1218.log`）；`configs/qqreader.local.json` 改指向 `../runtime/*`；同步外部 4 脚本 + 1 skill；删除零调用死代码（`qqreader/tasks/reading_reward.py` 2 私有函数、`scripts/daily_all.py` 4 死 helper、`tests/test_daily_all_claim.py`）；更新 `scripts/package_release.py`、`调试QQReader.cmd`（保持 GBK）、`AGENTS.md`；新增 `scripts/qqreader_guard.py` 与 L3–L5 测试套件 |
+
+**改动文件**：
+- 仓内修改：`AGENTS.md`、`CHANGELOG.md`、`docs/tasks.md`、`qqreader/gui/app.py`、`qqreader/gui/device.py`、`qqreader/maa/factory.py`、`qqreader/reward/nav.py`、`qqreader/tasks/ad.py`、`qqreader/tasks/external_app.py`、`qqreader/tasks/game.py`、`qqreader/tasks/reading_reward.py`、`scripts/adb_guard.py`、`scripts/auto_read_30min.py`、`scripts/daily_all.py`、`scripts/mvp_ad_flow.py`、`scripts/mvp_daily.py`、`scripts/package_release.py`、`scripts/run_game_flow.py`、`scripts/run_task.py`、`scripts/run_weekly_burst.py`、`tests/test_ad_round_regressions.py`、`tests/test_book_device_selection.py`、`tests/test_daily_popups.py`、`tests/test_gui_user_click_flow.py`、`tests/test_issue15_reward_nav.py`、`tests/test_issue2_offerwall.py`、`tests/test_qqr27_ad_flow.py`、`调试QQReader.cmd`
+- 仓内新增：`scripts/qqreader_guard.py`、`tests/conftest.py`、`tests/test_contracts_boundaries_20261229.py`、`tests/test_fault_injection_20261229.py`、`tests/test_golden_replay_202612.py`
+- 仓内删除：`tests/test_daily_all_claim.py`
+- 仓外联动（已备份于 `E:\MaaQQReader_backup_20261229_2250\external\`）：`D:\AUTO-MAS-runtime-v5.8.0\custom_scripts\push_daily_summary_maibot.py`、`D:\GameFlow\scripts\completion_screenshots.py`、`D:\GameFlow\scripts\open_qq_env.py`、`H:\astrbot_maibot\scripts\shift_left_guard.py`、`C:\Users\ws\.gemini\config\plugins\ws-local-workflow\skills\qqreader-frontend-runbook\SKILL.md`（及本机未入库配置 `configs/qqreader.local.json`）
+
+**验证**：
+- 锁区守卫：`E:\MaaQQReader\.venv\Scripts\python.exe -B scripts\qqreader_guard.py --lock-manifest E:\MaaQQReader_backup_20261229_2250\locked_captcha_sha256.json` → `QQREADER_GUARD=PASS`（8/8 锁定滑块验证码文件 SHA256 零变化）。
+- 双种子全量 `pytest`（`PYTHONHASHSEED=42` 与 `1337`，`-W error::pytest.PytestUnraisableExceptionWarning -p no:cacheprovider`）：两轮均 `EXIT=0`，共采集 **1,348** 项（**1,341 passed, 7 skipped**〔缺 `yaml` + 6 份 gitignored 验证码样本〕，0 failed, 0 errors, 0 warnings, 0 canary leaks）。
+- `shift_left_guard.py`：`0 FAIL`（`SL-WEEKLY-BURST-LOG: PASS`，全量 `10 PASS / 2 既有无关 WARN`）。
+- 跨仓契约 `L6_CROSS_REPO_CONTRACT=PASS`；隔离临时目录变异测试 `L7_MUTATION_SCORE=6/6 KILLED`（`status_bar_nav_y35`、`level_subpage_back`、`factory_roi_480`、`weekly_burst_kind_mumu`、`adb_guard_no_kill_server`、`coins_strict_gt`）。
+- 实机联调（MuMu 实例 4，隔离配置 `configs/qqreader.debug_a1.json` + 双前端 `QQReader 每日任务控制台` 与 `qq阅读` 可见同跑留证）：
+  - `LaunchQQReader`：`exit=0`；`SmokeTest`：`exit=0`；`HandoffCheck` 首尾均 `exit=0`（`READY/SHELF`）；
+  - `DailyCoinsCheck`：`exit=0`，实证 `174 > 150`（大众点评完成后升至 `184`）；
+  - `DailyLevelAdFlow`：`exit=0`（赠币与积分行均完成）；
+  - `DailyExternalAppFlow`：修复 `nav.py` 与 `external_app.py` 后首轮成功退等级页进入大众点评报错页并完成第 1 次返回（直接到账 `+10` 赠币至 `184`、卡片显示 `明日再来`；因首返直达 QQ 阅读开屏无 `<` 报 `HOME_UNCONFIRMED`，复跑 `exit=0` `ALREADY_DONE`）；
+  - `SundayLotteryFlow --force`：`exit=0`（`NOT_ELIGIBLE` 0/1、0/2）；
+  - `DailyReadingFlow --minutes 1`：`exit=0`（Activity 看护 1 分钟 + 确认已领取）；
+  - `DailyAudiobookFlow --minutes 1`：`exit=0`（`status=3000` + 暂停确认 + 已领取）；
+  - `DailyGameFlow --duration-minutes 1`：`exit=2`（51s 快败 `game_entry_missing`；截图实证底部仅余付费「游戏任意充值领赠币 +70赠币」与抽奖区，无在线时长行）；
+  - `WeeklyReadingFlow --minutes 1`：`exit=0`（实证 `232 → 231` 分钟，显式 `--minutes` 未写当日去重凭据）。
+- 零污染收尾：MuMu 实例 4 确认关停且零孤儿进程、`adb devices` 为空；已清理 `configs/qqreader.debug_a1.json`、`runtime/debug_a1/`、3 个泄漏 `nav_diag` 目录与 16 份调试 `gui_*.log`；`runtime/gui_tasks.json`、`runtime/logs/auto_read.log`、`configs/qqreader.local.json` 已还原，**1,985/1,985** 受保护运行时文件 SHA256 100% 匹配。
+
+**未覆盖 / 遗留**：
+- `DailyAdFlow` 当日福利页已显示 `12/12 明日再来`，为保护配额未重跑 12 轮完整广告流程（建议次日 05:55 AUTO-MAS 自然全量跑验证）。
+- `DailyExternalAppFlow` 大众点评报错页若第 1 次返回即跳回 QQ 阅读开屏页，第 2 次返回因无 `<` 会报 `HOME_UNCONFIRMED`（实际奖励已到账，留作后续规则优化）。
+- `scripts/run_task.py:242-920`（679 行）被 7 份历史测试直接引用，暂留作 P2 技术债。
+- `.venv` 继续基于 `E:\maibot\.pythons` 且不安装 `Pillow`（`E:\Python312` 缺 `tkinter`/`tcl`）。
+
+**分支**：`antigravity/qqr-cleanup-verify-20261229`（未推送、未合并 `master`）
+**回滚**：`git revert <commit>` / 保护分支 `backup/20261229-pre-cleanup` (`56d8222`) / 全量 6 域备份 `E:\MaaQQReader_backup_20261229_2250\`（`git bundle`、`untracked_21.zip`、`WeeklyBurst0030.xml`、三份 manifest 均已非破坏校验通过）。
+
+---
+
 ## 2026-12-28 · 排除 Android 状态栏图标误识为 X/返回箭头（导航 & 等级页广告 WebView 出口）
 
 **触发**：2026-12-28 AUTO-MAS 12:00 巡检与补跑 `daily_20261228_131538_b84454bb.json`（`01-DailyReadingFlow-1` 诊断 `nav_20261228_135321_600190_unknown_page`、`06-DailyLevelAdFlow-1` 失败记录 `DailyLevelAdFlow_20261228_155914.json`）。

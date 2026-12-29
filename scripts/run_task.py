@@ -22,6 +22,11 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
 
 _ROOT = Path(__file__).resolve().parents[1]
+_FALLBACK_RECORD_DIR: Optional[Path] = None
+
+
+def _fallback_record_dir() -> Path:
+    return _FALLBACK_RECORD_DIR if _FALLBACK_RECORD_DIR is not None else (_ROOT / "runtime" / "records")
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
@@ -1342,7 +1347,7 @@ def _build_runtime(client: Any, *, verbose: bool):
     keys = DEFAULT_FEATURE_KEYS
     catalog = FeatureCatalog.from_feature_keys(
         keys,
-        rois={"game_ocr_online_play": (0, 800, 720, 1280)},
+        rois={"game_ocr_online_play": (0, 800, 720, 480)},
     )
     runtime_config = getattr(client, "config", None)
     foreground_probe = None
@@ -1670,7 +1675,7 @@ def _main(args: argparse.Namespace, policy: BackoffPolicy, config: Any) -> int:
         and float(reading_minutes if reading_minutes is not None else 35) >= 35
     ):
         from qqreader.daily_plan import completed_today
-        done = completed_today((config_record_dir, _ROOT / "runtime" / "records"))
+        done = completed_today((config_record_dir, _fallback_record_dir()))
         if args.task in done:
             print(f"[outcome] SUCCESS\n[reason] 今日阅读已有完整成功证据: {done[args.task]}", flush=True)
             return EXIT_SUCCESS
@@ -1680,14 +1685,14 @@ def _main(args: argparse.Namespace, policy: BackoffPolicy, config: Any) -> int:
         and float(reading_minutes if reading_minutes is not None else 35) >= 30
     ):
         from qqreader.daily_plan import completed_today
-        done = completed_today((config_record_dir, _ROOT / "runtime" / "records"))
+        done = completed_today((config_record_dir, _fallback_record_dir()))
         if args.task in done:
             print(f"[outcome] SUCCESS\n[reason] 今日听书已有完整成功证据: {done[args.task]}", flush=True)
             return EXIT_SUCCESS
     if args.task == "DailyAdFlow":
         if config_record_dir is not None:
             from qqreader.daily_plan import completed_today
-            done = completed_today((config_record_dir, _ROOT / "runtime" / "records"))
+            done = completed_today((config_record_dir, _fallback_record_dir()))
             if args.task in done:
                 print(f"[outcome] SUCCESS\n[reason] 今日广告已有完成证据: {done[args.task]}", flush=True)
                 return EXIT_SUCCESS
@@ -1728,7 +1733,7 @@ def _main(args: argparse.Namespace, policy: BackoffPolicy, config: Any) -> int:
             return EXIT_SUCCESS
         if not force_run and config_record_dir is not None:
             wk_done = weekly_completed(
-                (config_record_dir, _ROOT / "runtime" / "records"), "SundayLotteryFlow"
+                (config_record_dir, _fallback_record_dir()), "SundayLotteryFlow"
             )
             if wk_done is not None:
                 print(f"[outcome] SUCCESS\n[reason] 本周固定转盘抽奖已有完成凭据: {wk_done}", flush=True)
@@ -1782,7 +1787,7 @@ def _main(args: argparse.Namespace, policy: BackoffPolicy, config: Any) -> int:
         max_daily_cfg = getattr(args, "max_daily_minutes", None)
         max_daily = float(max_daily_cfg) if max_daily_cfg is not None else 75.0
         if explicit_cap is None and not force_run and config_record_dir is not None:
-            record_dirs = (config_record_dir, _ROOT / "runtime" / "records")
+            record_dirs = (config_record_dir, _fallback_record_dir())
             wk_done = weekly_completed(record_dirs, "WeeklyReadingFlow")
             if wk_done is not None:
                 print(f"[outcome] SUCCESS\n[reason] 本周600分钟阅读奖励已有完成凭据: {wk_done}", flush=True)

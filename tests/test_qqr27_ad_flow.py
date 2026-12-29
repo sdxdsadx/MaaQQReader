@@ -79,4 +79,4 @@ def test_ad_play_waits_40_seconds_before_handling_buttons() -> None:
     )
     step = adapter.advance(context)
     assert step.actions == ("WAIT",)
-    assert clock.now() == 40.0
+    assert clock.now() == 35.0

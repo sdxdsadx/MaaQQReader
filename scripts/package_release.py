@@ -36,6 +36,7 @@ INCLUDED_SCRIPTS = (
     "run_game_flow.py",
     "run_maa_ad.py",
     "run_task.py",
+    "run_weekly_burst.py",
     "setup_env.py",
     "win_capture.py",
 )

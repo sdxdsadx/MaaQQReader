@@ -117,8 +117,8 @@ def build_maa_runtime(
     )
     catalog = FeatureCatalog.from_feature_keys(
         keys,
-        # QQR-20：只在下半屏找「在线玩」，避开游戏中心顶部不可点击的 tab。
-        rois={"game_ocr_online_play": (0, 800, 720, 1280)},
+        # QQR-20：只在下半屏找「在线玩」（Maa ROI 为 [x, y, w, h]，720x1280 下 y=800..1280 对应 h=480）。
+        rois={"game_ocr_online_play": (0, 800, 720, 480)},
     )
     if foreground_probe is None and config.machine.adb_path:
         shell = SubprocessShellRunner(config.machine.adb_path, config.machine.adb_address)

@@ -834,7 +834,7 @@ class GameTaskAdapter(PlannedTaskAdapter):
     def _advance_game_center(self, context: TaskContext) -> StepResult:
         """游戏中心列表页推进（issue #12：OCR 定位优先 + 坐标兜底）。
 
-        * OCR 命中「在线玩」文案（roi (0,800,720,1280) 下半屏，避开顶部
+        * OCR 命中「在线玩」文案（roi (0,800,720,480) 下半屏，避开顶部
           不可点击的分类 tab）→ 直接按 OCR 框中心点击；
         * OCR 未命中时，按顺序点击「在线玩」tab 下首个游戏卡行的「玩」
           按钮坐标（行 y≈274/430/590，右侧按钮 x≈650）；

@@ -143,15 +143,6 @@ def _click_box(client: MaaClient, box: Box) -> None:
     client.click(x + width // 2, y + height // 2)
 
 
-def _is_reward_page(boxes: Sequence[TextBox]) -> bool:
-    text = " ".join(item[0] for item in boxes)
-    # 2026-10-23：不再用「本周阅读」判断奖励页——书架首页也有「本周阅读 N 分钟」，
-    # 会造成“把书架当奖励页”的死循环。
-    return ("今日已获赠币" in text or "每日阅读领赠币" in text
-            or "今日还可领" in text
-            or re.search(r"今日已?领\s*\d+\s*赠[币市巾]", text) is not None)
-
-
 def _open_reward_page(client: MaaClient) -> tuple[TextBox, ...]:
     from ..reward.nav import goto_reward_page
 
@@ -161,26 +152,6 @@ def _open_reward_page(client: MaaClient) -> tuple[TextBox, ...]:
     if goto_reward_page(client, sleep=time.sleep):
         return _boxes(client)
     raise RuntimeError("无法从当前页面进入阅读奖励页")
-
-
-def _reward_entry_box(boxes: Sequence[TextBox]) -> Box | None:
-    """书架/首页上的奖励入口，按可靠度排序取第一个。
-
-    2026-10-23 实机书架 OCR：「本周阅读」「493」「分钟」「再读1分钟」「领20赠币>」。
-    旧实现用 next() 取“第一个匹配”，会先命中「本周阅读」并点开阅读统计页，
-    进不去奖励中心。这里改成显式优先级。
-    """
-    priorities = (
-        lambda text: "兑赠币" in text,
-        lambda text: CLAIM_PATTERN.search(text) is not None,
-        lambda text: "今日还可领" in text,
-        lambda text: "本周" in text and "阅读" in text,
-    )
-    for matched in priorities:
-        for text, box in boxes:
-            if matched(text):
-                return box
-    return None
 
 
 def _show_reading_card(client: MaaClient, *, down_swipes: int = 6, up_swipes: int = 8) -> tuple[TextBox, ...]:

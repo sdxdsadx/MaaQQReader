@@ -126,8 +126,14 @@ def test_offerwall_corrupted_countdown_waits_before_back():
     _finish_exit_settle(adapter, context)
     for _ in range(80):
         adapter.advance(context)
-    # 返回键 20 秒无效后，依次改点左上角 X、再按一次返回；仍无效才判失败。
-    assert device.calls == [("press_back",), ("tap_point", 48, 70), ("press_back",)]
+    # 返回键 20 秒无效后，按双倍兜底周期交替点左上角 X 与返回键（共 4 次兜底）；仍无效才判失败。
+    assert device.calls == [
+        ("press_back",),
+        ("tap_point", 48, 70),
+        ("press_back",),
+        ("tap_point", 48, 70),
+        ("press_back",),
+    ]
     assert context.get("ad_exit_error")
 
 

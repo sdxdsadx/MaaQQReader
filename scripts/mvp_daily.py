@@ -94,7 +94,7 @@ def log(msg: str) -> None:
     print(line, flush=True)
     try:
         LOG_DIR.mkdir(parents=True, exist_ok=True)
-        with open(LOG_FILE, "a", encoding="utf-8") as f:
+        with open(LOG_DIR / "mvp_daily.txt", "a", encoding="utf-8") as f:
             f.write(line + "\n")
     except OSError:
         pass

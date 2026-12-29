@@ -107,9 +107,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         keys = DEFAULT_FEATURE_KEYS
         catalog = FeatureCatalog.from_feature_keys(
             keys,
-            # 「在线玩」顶部 tab 在 y≈150；游戏卡按钮在下半屏。限定 ROI，
-            # 避免 OCR 定位到不可点击的顶部 tab。
-            rois={"game_ocr_online_play": (0, 800, 720, 1280)},
+            # 「在线玩」顶部 tab 在 y≈150；游戏卡按钮在下半屏（Maa ROI 为 [x,y,w,h]）。
+            rois={"game_ocr_online_play": (0, 800, 720, 480)},
         )
         observer = LoggingObserver(
             MaaPageObserver(

@@ -118,7 +118,7 @@ def _locate_visible_corner_close(client: "MaaClient") -> Optional[Action]:
     for text, (x, y, width, height) in result.text_boxes():
         cx, cy = x + width // 2, y + height // 2
         if (text.strip().casefold() in {"x", "×"}
-                and 25 <= cy <= 150
+                and y > 35 and 35 < cy <= 150
                 and (cx <= 120 or cx >= shot.width - 120)):
             return Action.tap_point(cx, cy)
     return None
@@ -701,7 +701,11 @@ class AdTaskAdapter(PlannedTaskAdapter):
                     if waits >= 6:
                         return self._execute(Action.press_back(), context)
                     return self._execute(Action.wait(2.0), context)
-                return self._execute(Action.tap_point(684, 24), context)
+                # 优先 OCR 定位全屏头栏右侧「跳过」框，仅在确认存在「跳过」文案时回退到历史坐标。
+                skip_action = self._experience_skip_action(context)
+                if skip_action is not None:
+                    return self._execute(skip_action, context)
+                return self._execute(Action.wait(2.0), context)
             # Modal buttons remain actionable even when the live ad is visible
             # behind the overlay. Reobserve after each action before scrolling.
             if is_live:
@@ -896,9 +900,28 @@ class AdTaskAdapter(PlannedTaskAdapter):
             return self._execute(Action.restart_app(self._expected_package), context)
 
         context.update_data(ad_offerwall_exit_rounds=rounds + 1)
-        if self._has_offerwall_close_mark(context):
+        if self._has_offerwall_close_mark(context) and self._offerwall_close_outside_status_bar():
             return self._execute(self._offer_close_action, context)
         return self._execute(Action.press_back(), context)
+
+    def _experience_skip_action(self, context: TaskContext) -> Optional[Action]:
+        """定位「去体验N秒」全屏头栏右侧「跳过」位置，避免在无跳过栏页面盲点状态栏。"""
+        if self._navigation_client is not None:
+            try:
+                shot = self._navigation_client.screencap()
+                result = self._navigation_client.recognize("OCR", {}, shot)
+                for text, (x, y, width, height) in result.text_boxes():
+                    label = text.replace(" ", "")
+                    cx, cy = x + width // 2, y + height // 2
+                    if ("跳过" in label and x >= shot.width - 300 and 0 <= cy <= 120
+                            and ("去体验" in label or "可立即领奖" in label or "已领取" in label or label == "跳过")):
+                        skip_w = min(width, max(height * 2, 48))
+                        return Action.tap_point(x + width - skip_w // 2, cy)
+            except Exception:  # noqa: BLE001
+                pass
+        if self._has_text(context, "跳过"):
+            return Action.tap_point(684, 24)
+        return None
 
     def _visible_corner_close(self, context: TaskContext) -> Optional[Action]:
         """在广告页的新截图中定位顶部 X，避免误点右上角静音按钮。"""
@@ -918,6 +941,20 @@ class AdTaskAdapter(PlannedTaskAdapter):
         return "跳转详情页" in text and (
             has_reward_countdown or "了解详情" in text
         )
+
+    def _offerwall_close_outside_status_bar(self) -> bool:
+        """有导航客户端时确认关闭 X 不位于顶部状态栏（y<=35）；无客户端则沿用文本判断。"""
+        if self._navigation_client is None:
+            return True
+        try:
+            shot = self._navigation_client.screencap()
+            result = self._navigation_client.recognize("OCR", {}, shot)
+            return any(
+                text.strip().casefold() in {"x", "×"} and y > 35
+                for text, (_x, y, _w, _h) in result.text_boxes()
+            )
+        except Exception:  # noqa: BLE001
+            return True
 
     @staticmethod
     def _has_offerwall_close_mark(context: TaskContext) -> bool:

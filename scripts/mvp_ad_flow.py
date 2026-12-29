@@ -831,7 +831,7 @@ def parse_uia_left_close_nodes(xml_text: str) -> list:
             continue
         cx, cy = round((x1 + x2) / 2 * scale), round((y1 + y2) / 2 * scale)
         w, h = (x2 - x1) * scale, (y2 - y1) * scale
-        if cx >= zone_x or cy >= zone_y or cy < 30 or w > 360 or h > 200:
+        if cx >= zone_x or cy >= zone_y or cy <= 35 or w > 360 or h > 200:
             continue
         label = (node.get("content-desc") or node.get("text")
                  or node.get("resource-id") or node.get("class") or "")
@@ -1477,7 +1477,8 @@ def find_corner_x(rows):
         if t in ("X", "x", "×", "✕", "╳") and len(t) == 1:
             x, y, w, h = box
             cx, cy = x + w // 2, y + h // 2
-            if cx > 560 and cy < 320:
+            # 720x1280 顶部 y<=35 为 Android 状态栏，不能当作广告关闭 X。
+            if cx > 560 and y > 35 and cy < 320:
                 score = (cy, -cx)
                 if best is None or score < best[0]:
                     best = (score, (cx, cy))
@@ -1831,8 +1832,10 @@ def _close_candidates(rows) -> list:
         if pt is None or label in ("跳过",):
             continue
         x, y = pt
+        if y <= 35:
+            continue
         for dx, dy in ((0, 0), (0, -10), (0, 10), (-10, 0), (10, 0)):
-            cands.append((x + dx, y + dy, label if not (dx or dy) else label + "·偏"))
+            cands.append((x + dx, max(36, y + dy), label if not (dx or dy) else label + "·偏"))
     fx = find_corner_x(rows)
     if fx:
         cands.append((fx[0], fx[1], "X·OCR"))

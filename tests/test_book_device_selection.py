@@ -383,6 +383,7 @@ def test_cover_dialog_hint_fits_canvas(tmp_path: Path) -> None:
     except tk.TclError as exc:  # 本机 Tcl 偶发不可用时与 test_gui_user_click_flow 一样跳过
         pytest.skip(f"Tk 不可用: {exc}")
     root.withdraw()
+    dialog = None
     try:
         dialog = CoverCaptureDialog(
             root,
@@ -397,5 +398,15 @@ def test_cover_dialog_hint_fits_canvas(tmp_path: Path) -> None:
             if isinstance(w, tk.Label) and "书架" in str(w.cget("text"))
         )
         assert hint.winfo_reqwidth() <= int(dialog._canvas.cget("width")) + 24
+        del hint
     finally:
+        import gc
+        if dialog is not None:
+            thread = dialog._capture_thread
+            dialog.close()
+            if thread is not None:
+                thread.join(timeout=2.0)
+            dialog.__dict__.clear()
+            del dialog
+        gc.collect()
         root.destroy()

@@ -50,6 +50,7 @@ _SHELF_ENTRY_MARKERS = (
 _INTRO_MARKERS = ("继续阅读", "开始阅读", "免费阅读", "阅读全文")
 _BOOKSTORE_MARKERS = ("男生", "女生", "同人", "出版", "听书", "免费", "排行榜", "本周强推", "今日必读", "高分必读", "书库", "全场听书得赠币")
 _PROFILE_MARKERS = ("我的账户", "阅币", "阅读故事", "浏览历史", "游戏中心", "付费会员")
+_LEVEL_MARKERS = ("用户等级", "等级福利", "提升等级")
 _BODY_CHAPTER = re.compile(r"第\s*\d+\s*章")
 _SHELF_CHAPTER_PROGRESS = re.compile(r"\d+\s*章\s*/\s*\d+\s*章")
 _CLOSE_TEXTS = frozenset(("X", "x", "×"))
@@ -74,8 +75,9 @@ def _is_scrolled_shelf(boxes: Sequence[OcrBox]) -> bool:
 
 #: 导航失败诊断目录（仓库内约定位置，调用方可用 ``diag_dir`` 覆盖）。
 DEFAULT_NAV_DIAG_DIR = (
-    Path(__file__).resolve().parents[2] / "configs" / "runtime" / "screenshots" / "nav_diag"
+    Path(__file__).resolve().parents[2] / "runtime" / "screenshots" / "nav_diag"
 )
+_UNSET: object = object()
 
 
 class NavOutcome(str, Enum):
@@ -228,6 +230,8 @@ def _classify_page(text: str, boxes: Sequence[OcrBox]) -> str:
         return "书城"
     if sum(marker in text for marker in _PROFILE_MARKERS) >= 2:
         return "我的页"
+    if sum(marker in text for marker in _LEVEL_MARKERS) >= 2:
+        return "用户等级页"
     if _BODY_CHAPTER.search(text):
         return "正文页"
     if _find(boxes, ("跳过",)) is not None:
@@ -287,7 +291,7 @@ def goto_reward_page_result(
     settle_seconds: float = 1.5,
     entry_retap_steps: int = 4,
     sleep: Sleep = time.sleep,
-    diag_dir: Optional[Path] = DEFAULT_NAV_DIAG_DIR,
+    diag_dir: Optional[Path] = _UNSET,  # type: ignore[assignment]
 ) -> RewardNavResult:
     """从常见落地页导航到奖励页，返回带失败原因的完整结果。
 
@@ -306,6 +310,8 @@ def goto_reward_page_result(
     慢时书架会多停留一会儿，过早重点会打开两层奖励页（2026-10-06 实机
     mfa_20261006_205809_33602f6e）。
     """
+    if diag_dir is _UNSET:
+        diag_dir = DEFAULT_NAV_DIAG_DIR
     steps: List[NavStep] = []
 
     def finish(outcome: NavOutcome, reason: str) -> RewardNavResult:
@@ -442,6 +448,12 @@ def goto_reward_page_result(
             _sleep(settle_seconds, sleep)
             continue
 
+        # 从 DailyLevelAdFlow 结束后若仍停在「用户等级」子页，按 BACK 退回「我的」页再回书架进福利页。
+        if sum(marker in text for marker in _LEVEL_MARKERS) >= 2:
+            client.click_key(4)
+            _sleep(settle_seconds, sleep)
+            continue
+
         # 正文（第 N 章）显式走 BACK；无法确认的页面停止导航，交给
         # 上层页面状态确认。否则刚进入奖励页但 OCR 文案变化时会被关掉。
         if _BODY_CHAPTER.search(text):
@@ -463,13 +475,15 @@ def ensure_reward_page(
     client: MaaClient,
     *,
     package: str = "com.qq.reader",
-    diag_dir: Optional[Path] = DEFAULT_NAV_DIAG_DIR,
+    diag_dir: Optional[Path] = _UNSET,  # type: ignore[assignment]
     initial_steps: int = 6,
     retry_steps: int = 12,
     start_wait: float = 3.5,
     sleep: Sleep = time.sleep,
 ) -> RewardNavResult:
     """进入福利页；若非验证码且非设备故障失败，则冷启一次 App 后重试。"""
+    if diag_dir is _UNSET:
+        diag_dir = DEFAULT_NAV_DIAG_DIR
     nav = goto_reward_page_result(
         client, max_steps=initial_steps, diag_dir=diag_dir, sleep=sleep
     )

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import tkinter as tk
 from pathlib import Path
 
@@ -25,14 +26,24 @@ def _button(root: tk.Misc, text: str):
     )
 
 
+def _teardown(root: tk.Tk, gui: QQReaderGui | None) -> None:
+    if gui is not None:
+        gui.cancel_timers()
+        # 必须在 root.destroy() 之前释放全部 tkinter.Variable 引用，防止 GC 在 Tcl 销毁后调用 __del__。
+        gui.__dict__.clear()
+    gc.collect()
+    root.destroy()
+
+
 def test_direct_run_precedes_daily_run_and_uses_primary_style(tmp_path: Path) -> None:
     try:
         root = tk.Tk()
     except tk.TclError as exc:  # pragma: no cover - headless CI fallback
         pytest.skip(str(exc))
     root.withdraw()
+    gui: QQReaderGui | None = None
     try:
-        QQReaderGui(root, repo_root=tmp_path)
+        gui = QQReaderGui(root, repo_root=tmp_path)
         direct = _button(root, "直接运行已选")
         daily = _button(root, "一键执行今日任务")
 
@@ -42,7 +53,9 @@ def test_direct_run_precedes_daily_run_and_uses_primary_style(tmp_path: Path) ->
         assert str(direct.cget("style")) == "Primary.TButton"
         assert str(daily.cget("style")) == "Soft.TButton"
     finally:
-        root.destroy()
+        _teardown(root, gui)
+        gui = None
+        gc.collect()
 
 
 def test_user_can_select_daily_flow_and_clear_it_with_one_click(tmp_path: Path) -> None:
@@ -51,6 +64,7 @@ def test_user_can_select_daily_flow_and_clear_it_with_one_click(tmp_path: Path) 
     except tk.TclError as exc:  # pragma: no cover - headless CI fallback
         pytest.skip(str(exc))
     root.withdraw()
+    gui: QQReaderGui | None = None
     try:
         gui = QQReaderGui(root, repo_root=tmp_path)
 
@@ -66,7 +80,9 @@ def test_user_can_select_daily_flow_and_clear_it_with_one_click(tmp_path: Path) 
         assert _button(root, "仅启动环境") is not None
         assert "尚未选择任务" in gui._selection_detail_var.get()
     finally:
-        root.destroy()
+        _teardown(root, gui)
+        gui = None
+        gc.collect()
 
 
 def test_user_can_select_one_minute_trial_with_one_click(tmp_path: Path) -> None:
@@ -75,6 +91,7 @@ def test_user_can_select_one_minute_trial_with_one_click(tmp_path: Path) -> None
     except tk.TclError as exc:  # pragma: no cover - headless CI fallback
         pytest.skip(str(exc))
     root.withdraw()
+    gui: QQReaderGui | None = None
     try:
         gui = QQReaderGui(root, repo_root=tmp_path)
 
@@ -90,7 +107,9 @@ def test_user_can_select_one_minute_trial_with_one_click(tmp_path: Path) -> None
         assert gui._settings["DailyAudiobookFlow"].values["minutes"] == 1
         assert gui._settings["DailyGameFlow"].values["duration_minutes"] == 1
     finally:
-        root.destroy()
+        _teardown(root, gui)
+        gui = None
+        gc.collect()
 
 
 def test_one_click_daily_action_restores_formal_preset_and_starts_environment(
@@ -101,6 +120,7 @@ def test_one_click_daily_action_restores_formal_preset_and_starts_environment(
     except tk.TclError as exc:  # pragma: no cover - headless CI fallback
         pytest.skip(str(exc))
     root.withdraw()
+    gui: QQReaderGui | None = None
     try:
         gui = QQReaderGui(root, repo_root=tmp_path)
         gui._config = default_config()
@@ -115,7 +135,9 @@ def test_one_click_daily_action_restores_formal_preset_and_starts_environment(
         assert gui._settings["DailyAudiobookFlow"].enabled is True
         assert gui._settings["DailyGameFlow"].values["duration_minutes"] == 25
     finally:
-        root.destroy()
+        _teardown(root, gui)
+        gui = None
+        gc.collect()
 
 
 def test_settings_panel_is_hidden_until_user_requests_it(tmp_path: Path) -> None:
@@ -124,6 +146,7 @@ def test_settings_panel_is_hidden_until_user_requests_it(tmp_path: Path) -> None
     except tk.TclError as exc:  # pragma: no cover - headless CI fallback
         pytest.skip(str(exc))
     root.withdraw()
+    gui: QQReaderGui | None = None
     try:
         gui = QQReaderGui(root, repo_root=tmp_path)
         assert gui._settings_panel.winfo_manager() == ""
@@ -134,7 +157,9 @@ def test_settings_panel_is_hidden_until_user_requests_it(tmp_path: Path) -> None
         _button(root, "设置").invoke()
         assert gui._settings_panel.winfo_manager() == ""
     finally:
-        root.destroy()
+        _teardown(root, gui)
+        gui = None
+        gc.collect()
 
 
 def test_weekly_reading_button_selects_only_ten_reading_runs(tmp_path: Path) -> None:
@@ -143,6 +168,7 @@ def test_weekly_reading_button_selects_only_ten_reading_runs(tmp_path: Path) -> 
     except tk.TclError as exc:  # pragma: no cover - headless CI fallback
         pytest.skip(str(exc))
     root.withdraw()
+    gui: QQReaderGui | None = None
     try:
         gui = QQReaderGui(root, repo_root=tmp_path)
 
@@ -155,4 +181,6 @@ def test_weekly_reading_button_selects_only_ten_reading_runs(tmp_path: Path) -> 
         assert "实际执行 10 步" in gui._selection_summary_var.get()
         assert "计时约 350 分钟" in gui._selection_summary_var.get()
     finally:
-        root.destroy()
+        _teardown(root, gui)
+        gui = None
+        gc.collect()

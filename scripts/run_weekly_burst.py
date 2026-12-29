@@ -25,6 +25,7 @@ for _stream in (sys.stdout, sys.stderr):
         _reconfigure(encoding="utf-8", errors="replace")
 
 ROOT = Path(__file__).resolve().parents[1]
+FALLBACK_RECORD_DIR = ROOT / "runtime" / "records"
 for _p in (str(ROOT), str(ROOT / "scripts")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
@@ -171,16 +172,20 @@ def remaining_overnight_minutes(
 
 
 def launch_mumu_instance(config: Any, log: Callable[[str], None]) -> None:
-    """启动配置的 MuMu 实例并等待 ADB + MAA 截图就绪。"""
+    """启动配置的 MuMu 实例并等待 ADB + MAA 截图就绪（复用非阻塞启动，防管道继承挂死）。"""
+    from qqreader.maa.emulator import KIND_MUMU, Installation, launch_instance
+
     manager = Path(config.machine.emulator_path)
     idx = int(config.machine.emulator_vm_index)
     log(f"[burst] 启动 MuMu 实例 {idx}")
-    subprocess.run(
-        [str(manager), "control", "--vmindex", str(idx), "launch"],
-        check=False,
-        timeout=30,
-        creationflags=NO_WINDOW,
+    install = Installation(
+        kind=KIND_MUMU,
+        root=manager.parent,
+        adb_path=Path(config.machine.adb_path) if getattr(config.machine, "adb_path", "") else None,
+        manager_path=manager,
     )
+    if not launch_instance(install, idx):
+        raise RuntimeError(f"MuMu 实例 {idx} 启动命令返回失败（kind={install.kind}, manager={manager}）")
     deadline = time.monotonic() + 90
     while time.monotonic() < deadline:
         ready, detail = ensure_maa_ready(
@@ -234,7 +239,7 @@ def run_burst_session(
     write_log = log or (lambda m: _default_log(m, log_path))
 
     record_dir = Path(config.machine.record_dir)
-    record_dirs = (record_dir, ROOT / "runtime" / "records")
+    record_dirs = (record_dir, FALLBACK_RECORD_DIR)
     screenshot_dir = Path(config.machine.screenshot_dir)
     screenshot_dir.mkdir(parents=True, exist_ok=True)
     package = config.machine.package_name

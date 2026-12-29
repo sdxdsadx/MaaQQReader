@@ -294,7 +294,7 @@ EXTERNAL_PIPELINE = {
     "ExternalBackUntilRewardOrShelf": {"action": "ClickKey", "key": 4, "next": [
         "ExternalBothComplete", "ExternalRewardPageReady", "ExternalOpenRewardFromShelf",
         "ExternalBackUntilRewardOrShelf"]},
-    "ExternalOpenRewardFromShelf": {"recognition": "OCR", "expected": "领\d+赠币|签到领赠币",
+    "ExternalOpenRewardFromShelf": {"recognition": "OCR", "expected": r"领\d+赠币|签到领赠币",
         "action": "Click", "next": [
         "ExternalBothComplete", "ExternalRewardPageReady", "ExternalScrollToDianping"]},
     "ExternalRewardPageReady": {"recognition": "OCR", "expected": "今日已获赠币", "next": [
