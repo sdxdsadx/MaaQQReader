@@ -577,6 +577,7 @@ class ReadingBlockedByCaptcha(RuntimeError):
 
 
 ALLOWED_BOOK_KEYWORDS = ("宇智波",)
+FINISHED_BOOK_MARKERS = ("已读完整本", "已读完")
 # 本次运行实际使用的书名关键词；GUI「小说书名」经 run_task.py 以 --book 传入。
 _allowed_keywords: tuple[str, ...] = ALLOWED_BOOK_KEYWORDS
 
@@ -658,28 +659,90 @@ def confirm_allowed_book_on_shelf(attempts: int = SHELF_CONFIRM_ATTEMPTS) -> str
     raise RuntimeError(f"{attempts} 次回书架后仍无法确认书架（最后页面：{page}）")
 
 
-def locate_allowed_book_ui(
+def _same_column_below(
+    book_box: tuple[int, int, int, int],
+    other_box: tuple[int, int, int, int],
+    *,
+    max_dy: int = 110,
+    max_dx: int = 100,
+) -> bool:
+    dy = other_box[1] - book_box[1]
+    return 0 < dy <= max_dy and abs(other_box[0] - book_box[0]) <= max_dx
+
+
+def is_book_finished_on_shelf(
+    boxes: list[tuple[str, tuple[int, int, int, int]]],
+    book_box: tuple[int, int, int, int],
+) -> bool:
+    """判断书架上指定书目框正下方同列是否标有「已读完整本/已读完」。"""
+    for text, box in boxes:
+        if not _same_column_below(book_box, box):
+            continue
+        compact = text.replace(" ", "")
+        if any(marker in compact for marker in FINISHED_BOOK_MARKERS):
+            return True
+    return False
+
+
+def _has_shelf_badge_below(
+    boxes: list[tuple[str, tuple[int, int, int, int]]],
+    book_box: tuple[int, int, int, int],
+) -> bool:
+    for text, box in boxes:
+        if not _same_column_below(book_box, box):
+            continue
+        compact = text.replace(" ", "")
+        if any(marker in compact for marker in FINISHED_BOOK_MARKERS) or SHELF_PROGRESS_PATTERN.search(compact):
+            return True
+    return False
+
+
+def locate_allowed_book_entry(
     boxes: list[tuple[str, tuple[int, int, int, int]]] | None = None,
-) -> tuple[tuple[int, int, int, int] | None, str]:
-    """在书架上用 OCR 定位白名单书目，返回 (box 或 None, 说明)。
+) -> tuple[tuple[int, int, int, int] | None, str, bool]:
+    """在书架上定位白名单书目，返回 ``(box 或 None, 说明, 是否已读完)``。
 
-    判定依据是 **书架上 OCR 到的书名**，不是正文页顶部 OCR —— 正文页顶部只显示
-    章标题，用它判定会误拒正确书目（2026-09-15 实测：同一本《宇智波：从扉间人柱力
-    开始》，章首能过、正文中段被误判为"不在白名单"）。
-
-    实测（2026-09-21）：书架页 OCR 稳定返回
-        '宇智波：从扉间人柱力开始' box=(138, 590, 310, 27)
+    多关键词时优先选择未读完的书目；若命中的白名单书目全部已读完，仍保留
+    白名单约束返回首个已读完条目并标记 ``finished=True``，由 ``dwell`` 改用
+    向后回翻维持阅读计费（2026-12-30 实测：已读完末页继续前翻每段仅计 3 分钟，
+    回翻则 5/5 分钟全额结算）。同关键词存在封面字与书名行时优先选带状态行的书名框。
     """
     if boxes is None:
         boxes = ocr_boxes()
     if not boxes:
-        return None, "OCR 未读到任何文本"
-    hit = find_any(boxes, _allowed_keywords)
-    if hit is not None:
-        text, box = hit
-        return box, f"书架书名 OCR {text!r}"
+        return None, "OCR 未读到任何文本", False
+    first_finished: tuple[tuple[int, int, int, int], str] | None = None
+    for keyword in _allowed_keywords:
+        compact_kw = keyword.replace(" ", "")
+        if not compact_kw:
+            continue
+        matches = [
+            (text, box)
+            for text, box in boxes
+            if compact_kw in text.replace(" ", "")
+        ]
+        if not matches:
+            continue
+        matches.sort(key=lambda item: 0 if _has_shelf_badge_below(boxes, item[1]) else 1)
+        text, box = matches[0]
+        finished = is_book_finished_on_shelf(boxes, box)
+        message = f"书架书名 OCR {text!r}"
+        if not finished:
+            return box, message, False
+        if first_finished is None:
+            first_finished = (box, message)
+    if first_finished is not None:
+        return first_finished[0], f"{first_finished[1]}（已读完整本）", True
     sample = " | ".join(t for t, _ in boxes[:8]) or "未识别到书名"
-    return None, f"书架未识别到白名单书目（允许：{'/'.join(_allowed_keywords)}）：{sample!r}"
+    return None, f"书架未识别到白名单书目（允许：{'/'.join(_allowed_keywords)}）：{sample!r}", False
+
+
+def locate_allowed_book_ui(
+    boxes: list[tuple[str, tuple[int, int, int, int]]] | None = None,
+) -> tuple[tuple[int, int, int, int] | None, str]:
+    """在书架上用 OCR 定位白名单书目，返回 (box 或 None, 说明)。"""
+    box, message, _finished = locate_allowed_book_entry(boxes)
+    return box, message
 
 
 def _verify_book_allowed(client=None) -> tuple[bool, str]:
@@ -690,8 +753,8 @@ def _verify_book_allowed(client=None) -> tuple[bool, str]:
     return True, message
 
 
-def click_target_book(max_attempts: int = 3) -> None:
-    """在书架上确认白名单书目并点击；点击后不再截图。
+def click_target_book(max_attempts: int = 3) -> bool:
+    """在书架上确认白名单书目并点击，返回该书是否标记为「已读完整本」。
 
     判定与点击用的是同一份 OCR 结果，所以 **不可能**点到白名单以外的书
     —— 选书本身就是守门。多次仍识别不到白名单书目时抛 `BookNotAllowed`，
@@ -700,7 +763,7 @@ def click_target_book(max_attempts: int = 3) -> None:
     last = ""
     for attempt in range(1, max_attempts + 1):
         dismiss_blocking_dialogs()
-        hit_box, message = locate_allowed_book_ui()
+        hit_box, message, finished = locate_allowed_book_entry()
         if hit_box is None:
             last = message
             log(f"第 {attempt}/{max_attempts} 次：{message}，回到书架后重试")
@@ -715,13 +778,15 @@ def click_target_book(max_attempts: int = 3) -> None:
 
         tap_box(hit_box)
         log(f"已点击白名单书目（{message}）box={hit_box}")
+        if finished:
+            log("检测到「已读完整本」，本段改用向后回翻维持阅读时长结算")
         if wait_reader_page(8.0):
-            return
+            return finished
         # 未直接进正文：老版本「查看原文」备用入口（比例坐标，随分辨率换算）
         tap_frac(*VIEW_ORIGINAL)
         log("未直接进入正文页，已点「查看原文」备用入口")
         if wait_reader_page(8.0):
-            return
+            return finished
         log(f"第 {attempt}/{max_attempts} 次点击后仍未进入正文页")
         last = "点击后未进入正文页"
     raise BookNotAllowed(f"{last}（{max_attempts} 次尝试均失败）")
@@ -930,7 +995,7 @@ def recover_reader_page(attempt: int, max_attempts: int = 2) -> None:
 
 
 def dwell(minutes: int, segment: int, segments: int, autoread: bool = False,
-          recoveries: int = 3) -> None:
+          recoveries: int = 3, reverse_swipe: bool = False) -> None:
     """在正文页停留计时，并在掉出正文页时尝试自愈。
 
     2026-10-25 改：
@@ -942,6 +1007,8 @@ def dwell(minutes: int, segment: int, segments: int, autoread: bool = False,
     * 自动阅读确实开着时不再叠加上滑（两边同时动会互相打断），只有当自动阅读
       没开起来、或每 ``AUTOREAD_RECHECK_MINUTES`` 分钟复查发现停摆时，才回退
       为脚本主动翻页。
+    * 已读完整本书目在末页继续前翻会触发服务端每段 3 分钟上限，``reverse_swipe=True``
+      时改为向后回翻 ``(360, 350) -> (360, 1050)``。
     """
     used_recoveries = 0
     for minute in range(1, minutes + 1):
@@ -952,7 +1019,10 @@ def dwell(minutes: int, segment: int, segments: int, autoread: bool = False,
                     interrupted = True
                     break
                 if not autoread:
-                    swipe(360, 1050, 360, 350, 500)
+                    if reverse_swipe:
+                        swipe(360, 350, 360, 1050, 500)
+                    else:
+                        swipe(360, 1050, 360, 350, 500)
                 time.sleep(18)
                 if not reader_is_foreground():
                     interrupted = True
@@ -979,7 +1049,7 @@ def dwell(minutes: int, segment: int, segments: int, autoread: bool = False,
                 else:
                     log("翻页后仍未见滚动，回退为脚本主动翻页")
                     autoread = False
-        mode = "自动阅读" if autoread else "主动翻页"
+        mode = "自动阅读" if autoread else ("主动回翻" if reverse_swipe else "主动翻页")
         log(
             f"正文停留 第 {segment}/{segments} 段：{minute}/{minutes} 分钟"
             f"（本段剩 {minutes - minute} 分钟，{mode}）"
@@ -1049,9 +1119,9 @@ def main() -> int:
             return_to_shelf()
             why = confirm_allowed_book_on_shelf()
             log(f"书源校验通过：{why}")
-            click_target_book()
+            book_finished = click_target_book()
             autoread = enable_auto_read()
-            dwell(dwell_minutes, index, len(plan), autoread=autoread)
+            dwell(dwell_minutes, index, len(plan), autoread=autoread, reverse_swipe=book_finished)
             return_to_capturable()
             log(f"第 {index}/{len(plan)} 段完成，已返回可截图页面")
     except KeyboardInterrupt:

@@ -21,6 +21,33 @@
 
 ---
 
+## 2026-12-30 · 修复已读完整本书目每段仅计 3 分钟（识别「已读完整本」并切换向后回翻）
+
+**触发**：2026-12-30 凌晨集中补读日志 `runtime/logs/weekly_burst_20261230.log` 与 `runtime/logs/auto_read.log`（另记录 09:40 AUTO-MAS 外部 `MuMu 4` 启动超时，不在本仓修改范围）。
+
+| 任务/模块 | 现象 | 根因 | 修改 |
+| --- | --- | --- | --- |
+| `scripts/auto_read_30min.py` | 2026-12-30 凌晨 5 波共 16 段（210m 计划）每段仅结算 3 分钟（总计 `48m/210m`，较 12-29 完本前 `217m/210m` 断崖下跌） | `宇智波：从扉间人柱力开始` 在 2026-12-29 11:20 成为「已读完整本」（`handoff_20261229_112036_239598_READY.png`）；在末页继续执行前翻 `swipe(360,1050,360,350,500)` 会触发服务端每段 3 分钟上限。2026-12-30 15:21–15:26 实机 5 分钟回翻对照探针确认 `183 → 178`（5/5 全额），且书架状态退回 `371章/372章`（`maafw.log:2472`） | 新增 `FINISHED_BOOK_MARKERS`、`is_book_finished_on_shelf()`、`_same_column_below()`、`_has_shelf_badge_below()` 与 `locate_allowed_book_entry()`（多关键词优先选未读完；全已读完仍严守白名单返回首位已读完条目并置 `finished=True`；同关键词优先带状态行的书名框）；`locate_allowed_book_ui()` 委托单一事实源；`click_target_book()` 返回 `bool` 并打印提示；`dwell(..., reverse_swipe=False)` 在 `reverse_swipe=True` 时改为向后回翻 `swipe(360,350,360,1050,500)` 并记日志 `主动回翻` |
+
+**改动文件**：`scripts/auto_read_30min.py`、`tests/test_finished_book_reading_20261230.py`、`CHANGELOG.md`
+**验证**：
+- TDD 先红后绿：`tests/test_finished_book_reading_20261230.py` 改前 `8 failed, 1 passed`，改后关联 5 份阅读测试共 `74 passed`；
+- 锁区守卫：`scripts/qqreader_guard.py --lock-manifest E:\MaaQQReader_backup_20261229_2250\locked_captcha_sha256.json` → `QQREADER_GUARD=PASS`（8/8 滑块验证码文件零变动）；
+- 双种子全量 `pytest`（`PYTHONHASHSEED=42` 与 `1337`，`-W error::pytest.PytestUnraisableExceptionWarning -p no:cacheprovider`）：两轮均 `EXIT=0`，1,350 passed / 7 skipped（缺 `yaml` + 6 份 gitignored 验证码样本）/ 0 failed / 0 warnings / 0 canary leaks；
+- `shift_left_guard.py --checks SL-WEEKLY-BURST-LOG` → `PASS`；
+- MuMu 实例 4 同面实机复测（隔离配置 `configs/qqreader.debug_poteto.json`，证据已留存于对话 scratch `evidence_20261230/`）：
+  - 探针 `task-650`（`已读完整本` 回翻 5m）：`183 → 178`（5/5 全额），书架退回 `371章/372章`；
+  - `task-674`（`371章/372章` 下经 `run_task.py --task WeeklyReadingFlow --minutes 5 --force`）：自动走 `主动翻页`，`178 → 173`（5/5 全额）并回到 `已读完整本`；
+  - `task-702`（`已读完整本` 下经 `run_task.py --task WeeklyReadingFlow --minutes 5 --force`）：日志实证 `书源校验通过：书架书名 OCR '宇智波：从扉间人'（已读完整本）` → `检测到「已读完整本」，本段改用向后回翻维持阅读时长结算` → 连续 5 分钟 `主动回翻` → `173 → 168`（`exit=0`，`nav_diag` 零新增）。
+- 零污染收尾：关停 MuMu 实例 4 并清理孤儿 `MuMuVMMHeadless.exe (45476)`，`adb devices` 为空；已还原 `auto_read.log`、`gui_tasks.json`、`qqreader.local.json`（SHA256 `hash_mismatches=0`），删除 4 份调试 `gui_*.log` 与 `debug_poteto`。
+**未覆盖 / 遗留**：
+- `2026-12-30 09:40` AUTO-MAS 调度失败（`D:\AUTO-MAS-runtime-v5.8.0\portable\debug\app.log:68234-70610`）根因是宿主机启动 MuMu 4 超时（状态码 `2`），`native-qqreader.exe` 未启动，属外部调度/环境问题，本次未修改 AUTO-MAS。
+- 本次 `宇智波` 实机测试仅覆盖单关键词回翻分支；多关键词优先未读完分支由单元测试覆盖。若 `371章/372章` 在 15 分钟段中途读完，下一段会自动识别 `已读完整本` 并回翻。
+**分支**：`antigravity/qqr-finished-book-credit-20261230`（自 `f43902a` 切出；未推送、未合并 `master`）
+**回滚**：`git revert <fix-commit>` / `git revert <test-commit>`。
+
+---
+
 ## 2026-12-29 · 全链路排障整改、运行时归并、8层测试补齐与实机联调
 
 **触发**：2026-12-29 全链路架构/脚本/日志/外部联动审计及实机完整调试（全量 6 域备份点 `E:\MaaQQReader_backup_20261229_2250\`；前序杂物清理与 20 份有效未跟踪文件入库已提交于 `31eb841`）。
