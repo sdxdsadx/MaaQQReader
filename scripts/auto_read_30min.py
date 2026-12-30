@@ -63,6 +63,7 @@ if str(ROOT) not in sys.path:
 
 from qqreader.config import load_config
 from qqreader.page.blocking_popup import find_blocking_popup
+from qqreader.tasks.book_rewind import RewindStatus, rewind_finished_book_to_start
 
 LOG = ROOT / "runtime" / "logs" / "auto_read.log"
 
@@ -210,6 +211,10 @@ def swipe(x1: int, y1: int, x2: int, y2: int, duration_ms: int) -> None:
     a, b = to_device(x1, y1)
     c, d = to_device(x2, y2)
     adb("shell", "input", "swipe", str(a), str(b), str(c), str(d), str(duration_ms))
+
+
+def long_press(x: int, y: int, duration_ms: int = 1200) -> None:
+    swipe(x, y, x, y, duration_ms)
 
 
 _screen_size: tuple[int, int] | None = None
@@ -775,6 +780,39 @@ def click_target_book(max_attempts: int = 3) -> bool:
                 press_back()
                 time.sleep(2.0)
             continue
+
+        if finished:
+            res = rewind_finished_book_to_start(
+                hit_box,
+                _allowed_keywords,
+                ocr_boxes=ocr_boxes,
+                long_press=long_press,
+                tap_box=tap_box,
+                press_back=press_back,
+                wait_reader_page=wait_reader_page,
+                sleep=time.sleep,
+                log=log,
+            )
+            if res.status == RewindStatus.CAPTCHA_BLOCKED:
+                raise ReadingBlockedByCaptcha(res.reason)
+            if res.status == RewindStatus.REWINDED:
+                log(f"已将「已读完整本」书目重置回开头（{res.chapter_label}），改用正向阅读")
+                return False
+            log(f"已读完整本回跳开头未完成（{res.reason}），回退为向后回翻维持阅读结算")
+            try:
+                return_to_shelf()
+            except ReadingBlockedByCaptcha:
+                raise
+            except RuntimeError:
+                press_back()
+                time.sleep(1.5)
+            refreshed_box, refreshed_msg, _refreshed_finished = locate_allowed_book_entry()
+            if refreshed_box is None:
+                last = refreshed_msg
+                log(f"第 {attempt}/{max_attempts} 次：回退后未重新定位到白名单书目（{refreshed_msg}）")
+                continue
+            hit_box = refreshed_box
+            message = refreshed_msg
 
         tap_box(hit_box)
         log(f"已点击白名单书目（{message}）box={hit_box}")

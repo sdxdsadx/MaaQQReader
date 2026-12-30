@@ -21,6 +21,31 @@
 
 ---
 
+## 2026-12-30 · 已读完整本书目自动回跳第一章（书架长按→详情→目录→第1章，失败兜底回翻）
+
+**触发**：用户要求在「已读完整本」回翻兜底基础上，继续支持将阅读完成的图书直接重置回开头/第一章（MuMu 实例 4 实机原型验证路径）。
+
+| 任务/模块 | 现象 | 根因 | 修改 |
+| --- | --- | --- | --- |
+| `qqreader/tasks/book_rewind.py`、`scripts/auto_read_30min.py` | 阅读页工具栏（Path B）受 `FLAG_SECURE` 限制（`cap=False`），无法在无 Pillow 环境下经 ADB+OCR 点「目录」回跳开头 | 需要一条全程可截图且零 destructive 误触风险的重置路径；同时避免后续章节标题中出现「第一章」时误中 | 新增纯 OCR 判定模块 `qqreader/tasks/book_rewind.py`（Path A：书架长按封面/行 → 编辑态左下安全区 `x<240, y>1050` 点「查看详情」 → 校验详情页白名单书名并点「目录」 → 若右上角为「正序」则翻转为升序 → 优先点行首锚定 `^第\s*[1一]\s*章` 其次「序章/楔子/引子/扉页」；任意帧命中验证码立即返回 `CAPTCHA_BLOCKED` 且零 `press_back`；非验证码阻断统一退回 `FALLBACK_REVERSE`）；`scripts/auto_read_30min.py` 新增 `long_press()` 并在 `click_target_book()` 中于 `finished=True` 时接入，成功后返回 `False` 切回正常正向翻页，失败则回书架重定位并保留 `reverse_swipe=True` 兜底 |
+
+**改动文件**：`qqreader/tasks/book_rewind.py`（新增）、`tests/test_book_rewind_20261230.py`（新增，内联 4 份实机 OCR 夹具）、`scripts/auto_read_30min.py`、`tests/test_finished_book_reading_20261230.py`、`CHANGELOG.md`
+**验证**：
+- 锁区守卫：`scripts/qqreader_guard.py --lock-manifest E:\MaaQQReader_backup_20261229_2250\locked_captcha_sha256.json` → `QQREADER_GUARD=PASS`（8/8 滑块验证码文件零改动）；
+- 双种子全量 `pytest`（`PYTHONHASHSEED=42` 与 `1337`，`-W error::pytest.PytestUnraisableExceptionWarning -p no:cacheprovider`）：两轮均 `EXIT=0`，共采集 1,371 项，**1,364 passed, 7 skipped**（缺 `yaml` + 6 份 gitignored 验证码样本）, 0 failed, 0 errors, 0 warnings, 0 canary leaks；
+- `shift_left_guard.py --checks SL-WEEKLY-BURST-LOG` → `PASS`；
+- MuMu 实例 4 实机验证（隔离配置 `configs/qqreader.proto_rewind.json`，证据留存于对话 scratch `evidence_rewind_20261230/`）：
+  - **Live Test 1（`task-823` 直接回跳）**：`rewind_finished_book_to_start()` 实机执行 `long_press(351,404)` → `tap(查看详情)` → `tap(目录)` → `tap(第1章作为宇智波，可是体内有个千手扉间)` 返回 `status=rewinded`；返书架截图 `verify_after_rewind_shelf.png` 肉眼确认进度由 **`371章/372章` 重置为 `1章/372章`**；
+  - **Live Test 2（`task-830` / `task-845` 重置后正向阅读 5m）**：`task-830` 读取 `剩余=164分钟` 并于 `1章/372章` 正常执行 `主动翻页` 至第 4/5 分钟（`16:07:48`–`16:10:54`），`16:11:13` 遇宿主机滞后/ADB 掉线（`exit=11`）；`task-845` 遇 `16:18:36` ADB 掉线（`exit=3`，`app.log` 显示 AUTO-MAS 于 `16:14:03` 重启并启动任务）。为避免与 AUTO-MAS 并发争抢模拟器，未继续重启 MuMu 4。
+- 零污染还原：已移除 `configs/qqreader.proto_rewind.json`、`runtime/proto_rewind/` 与 2 份调试 `gui_*.log`，还原 `auto_read.log`、`gui_tasks.json`、`qqreader.local.json`（SHA256 `hash_mismatches=0`，生产 `nav_diag` 零新增，`dawarich_stopped=False`）。
+**未覆盖 / 遗留**：
+- `1章/372章` 下的完整 5 分钟正向阅读终局结算因 `16:14` AUTO-MAS 重启干扰未跑完第 5 分钟；`已读完整本` 自动触发 `click_target_book()` 回跳分支及倒序 `正序` 按钮翻转由实机 OCR 夹具单测覆盖。
+- 宿主机 `DEGRADED_2MB_FRAGMENTED` 此前通过 Tier 1 提权回收内存（未停 `dawarich-host`）恢复；16:17 复查已自然回到 `WHV_OK`（`setup_4_ms=1.87ms`）。
+**分支**：`antigravity/qqr-finished-book-credit-20261230`（自 `b8cccdb` 堆叠提交；未推送、未合并 `master`）
+**回滚**：`git revert <commit-2>` / `git revert <commit-1>`。
+
+---
+
 ## 2026-12-30 · 修复已读完整本书目每段仅计 3 分钟（识别「已读完整本」并切换向后回翻）
 
 **触发**：2026-12-30 凌晨集中补读日志 `runtime/logs/weekly_burst_20261230.log` 与 `runtime/logs/auto_read.log`（另记录 09:40 AUTO-MAS 外部 `MuMu 4` 启动超时，不在本仓修改范围）。

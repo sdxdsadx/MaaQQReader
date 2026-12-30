@@ -134,16 +134,21 @@ def test_dwell_keeps_forward_swipe_for_unread_book(monkeypatch) -> None:
 
 def test_click_target_book_returns_finished_flag(monkeypatch) -> None:
     taps = []
+    long_presses = []
     monkeypatch.setattr(arm, "_allowed_keywords", ("宇智波",))
     monkeypatch.setattr(arm, "dismiss_blocking_dialogs", lambda: 0)
     monkeypatch.setattr(arm, "ocr_boxes", lambda: REAL_GRID_SHELF_20261230)
+    monkeypatch.setattr(arm, "long_press", lambda x, y, ms=1200: long_presses.append((x, y, ms)))
+    monkeypatch.setattr(arm, "return_to_shelf", lambda: None)
     monkeypatch.setattr(arm, "tap_box", lambda box: taps.append(box))
     monkeypatch.setattr(arm, "wait_reader_page", lambda _t=8.0: True)
+    monkeypatch.setattr(arm.time, "sleep", lambda _s: None)
     monkeypatch.setattr(arm, "log", lambda _msg: None)
 
     finished = arm.click_target_book()
 
     assert finished is True
+    assert long_presses == [(351, 404, 1200)]
     assert taps == [(259, 534, 184, 28)]
 
 
