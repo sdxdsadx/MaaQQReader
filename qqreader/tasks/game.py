@@ -41,7 +41,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from ..maa.client import MaaClient
 
 GAME_TASK_NAME = "DailyGameFlow"
-DEFAULT_GAME_TIMEOUT_SECONDS = 30 * 60
+DEFAULT_GAME_TIMEOUT_SECONDS = 36 * 60
 DEFAULT_GAME_DURATION_SECONDS = 22 * 60
 
 
@@ -253,7 +253,7 @@ class GameTaskAdapter(PlannedTaskAdapter):
         privacy_agree_action: Optional[Action] = None,
         reward_game_button_action: Optional[Action] = None,
         entry_scroll_action: Optional[Action] = None,
-        max_entry_scrolls: int = 4,
+        max_entry_scrolls: int = 6,
         max_claim_scrolls: int = 3,
         confirm_key: str = DEFAULT_FEATURE_KEYS.logical_name(
             DEFAULT_FEATURE_KEYS.game_ocr_confirm
@@ -667,17 +667,37 @@ class GameTaskAdapter(PlannedTaskAdapter):
             return StepResult("入口复查发现验证码，重新观测交给验证码守卫", progress=False)
         if not boxes or find_blocking_popup(boxes) is not None:
             return StepResult("入口被遮挡或尚未加载，重新确认页面", progress=False)
+        claim_button = find_row_button(
+            client, (self._reward_entry_text,), (self._claim_text,), boxes=boxes
+        )
+        if claim_button is not None:
+            _, (x, y, w, h) = claim_button
+            ok = client.click(x + w // 2, y + h // 2)
+            context.update_data(
+                game_exit_done=True,
+                game_claim_pending=True,
+                game_claim_taps=int(context.get("game_claim_taps", 0)) + 1,
+                game_entry_scrolls=0,
+                game_entry_missing_checks=0,
+            )
+            return StepResult(
+                f"玩游戏领赠币行已可领取，直接点击「{self._claim_text}」({x + w // 2}, {y + h // 2})",
+                actions=(ActionKind.TAP_POINT.value,), progress=ok,
+            )
         button = find_row_button(
             client, (self._reward_entry_text,), (self._go_play_text,), boxes=boxes
         )
         if button is not None:
             _, (x, y, w, h) = button
             ok = client.click(x + w // 2, y + h // 2)
-            context.update_data(game_entry_scrolls=0)
+            context.update_data(game_entry_scrolls=0, game_entry_missing_checks=0)
             return StepResult(
                 "点击玩游戏领赠币任务行，等待下一帧确认游戏入口",
                 actions=(ActionKind.TAP_POINT.value,), progress=ok,
             )
+        has_target_row = any(self._reward_entry_text in text for text, _ in boxes)
+        if has_target_row:
+            context.update_data(game_entry_missing_checks=0)
         # 只有确认仍在奖励页时才滚动；没有目标行就不点任何同名按钮。
         reward_visible = any(
             marker in text for text, _ in boxes
@@ -687,6 +707,29 @@ class GameTaskAdapter(PlannedTaskAdapter):
         if reward_visible and attempts < self._max_entry_scrolls:
             context.update_data(game_entry_scrolls=attempts + 1)
             return self._execute(self._entry_scroll_action, context)
+        if attempts >= self._max_entry_scrolls and not has_target_row:
+            at_bottom = any(
+                marker in text for text, _ in boxes
+                for marker in ("抽奖回馈", "回到顶部", "游戏任意充值")
+            )
+            if at_bottom:
+                missing_checks = int(context.get("game_entry_missing_checks", 0)) + 1
+                if missing_checks >= 2:
+                    context.update_data(
+                        game_entry_missing_checks=missing_checks,
+                        game_entry_missing=True,
+                    )
+                    return StepResult(
+                        "奖励页已滑到底部仍未找到「玩游戏领赠币」在线时长任务行，停止空转",
+                        actions=(),
+                        progress=False,
+                    )
+                context.update_data(game_entry_missing_checks=missing_checks)
+                return StepResult(
+                    "奖励页底部未见「玩游戏领赠币」，复查确认是否缺失",
+                    actions=(),
+                    progress=False,
+                )
         return StepResult("未确认在线时长任务的按钮，重新识别或恢复", progress=False)
 
     def _claim_game_row(self, context: TaskContext) -> StepResult:
@@ -696,21 +739,53 @@ class GameTaskAdapter(PlannedTaskAdapter):
         「立即领取 / 每日在线游戏20分钟即可领取」，旧逻辑看到「今日已获赠币」
         50 → 70（其他任务的币）就判领取成功，没点按钮。每次只点一下，下一步
         重新截图确认；最多点 ``max_popup_taps`` 次，之后不再阻塞成功判定。
+
+        2026-12-28 实机 run daily_20261228_131538_b84454bb：退出游戏回到福利页顶部
+        时，页面滚动位置重置到顶部（视口内无「玩游戏领赠币」），旧逻辑直接用当前
+        首屏调 find_row_button 返回 None 就把 game_claim_pending 置 False 假绿收场，
+        漏领 20 赠币。必须先确认「玩游戏领赠币」在视口内；不在视口内时先向下滑动
+        查找，滑到底部或达上限仍不见该行才结束领取。
         """
-        from ..reward.nav import find_row_button
+        from ..reward.nav import _CAPTCHA_MARKERS, _ocr, find_row_button
 
         assert self._navigation_client is not None
-        button = find_row_button(
-            self._navigation_client, (self._reward_entry_text,), (self._claim_text,)
+        boxes = _ocr(self._navigation_client)
+        if any(marker in text for text, _ in boxes for marker in _CAPTCHA_MARKERS):
+            return StepResult("领奖复查发现验证码，重新观测交给验证码守卫", progress=False)
+        row_visible = any(self._reward_entry_text in text for text, _ in boxes)
+        button = (
+            find_row_button(
+                self._navigation_client,
+                (self._reward_entry_text,),
+                (self._claim_text,),
+                boxes=boxes,
+            )
+            if row_visible
+            else None
         )
         taps = int(context.get("game_claim_taps", 0))
         if button is not None and taps < self._max_popup_taps:
             _, (x, y, width, height) = button
             self._navigation_client.click(x + width // 2, y + height // 2)
-            context.update_data(game_claim_taps=taps + 1)
+            context.update_data(game_claim_taps=taps + 1, game_claim_scrolls=0)
             return StepResult(
                 f"点击游戏行「{self._claim_text}」({x + width // 2}, {y + height // 2})",
                 actions=(ActionKind.TAP_POINT.value,),
+                progress=True,
+            )
+        if not row_visible:
+            joined = " ".join(text for text, _ in boxes)
+            at_bottom = any(
+                marker in joined for marker in ("抽奖回馈", "回到顶部", "游戏任意充值")
+            )
+            attempts = int(context.get("game_claim_scrolls", 0))
+            max_scrolls = max(self._max_entry_scrolls, 6)
+            if not at_bottom and attempts < max_scrolls:
+                context.update_data(game_claim_scrolls=attempts + 1)
+                return self._execute(self._claim_scroll_action, context)
+            context.update_data(game_claim_pending=False)
+            return StepResult(
+                "奖励页已滑到底部仍未见「玩游戏领赠币」行，结束领取等待",
                 progress=True,
             )
         context.update_data(game_claim_pending=False)
@@ -738,7 +813,11 @@ class GameTaskAdapter(PlannedTaskAdapter):
             return None
         taps = int(context.get("game_popup_taps", 0))
         if taps >= self._max_popup_taps:
-            return None
+            return StepResult(
+                f"遮挡入口的每日弹窗连续点击 {taps} 次仍未关闭，停止重复点击并等待恢复",
+                actions=(),
+                progress=False,
+            )
         from ..reward.nav import dismiss_blocking_popup
 
         popup = dismiss_blocking_popup(self._navigation_client)
@@ -755,7 +834,7 @@ class GameTaskAdapter(PlannedTaskAdapter):
     def _advance_game_center(self, context: TaskContext) -> StepResult:
         """游戏中心列表页推进（issue #12：OCR 定位优先 + 坐标兜底）。
 
-        * OCR 命中「在线玩」文案（roi (0,800,720,1280) 下半屏，避开顶部
+        * OCR 命中「在线玩」文案（roi (0,800,720,480) 下半屏，避开顶部
           不可点击的分类 tab）→ 直接按 OCR 框中心点击；
         * OCR 未命中时，按顺序点击「在线玩」tab 下首个游戏卡行的「玩」
           按钮坐标（行 y≈274/430/590，右侧按钮 x≈650）；

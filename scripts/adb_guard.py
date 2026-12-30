@@ -165,15 +165,16 @@ def resolve_device(adb: str, dev: str, vm_index: int | None = None,
         _connect(adb, dev, log)
         time.sleep(delay)
 
-    # ---- L2：重启 adb server ----
-    log("[adb] L2 仍不可用 → 重启 adb server")
-    _run([adb, "kill-server"], 40)
+    # ---- L2：定向断连重连（禁全局 kill-server，避免轰断 5037 上同机其他模拟器） ----
+    log(f"[adb] L2 仍不可用 → 定向 disconnect/reconnect {dev}")
+    if ":" in dev:
+        _run([adb, "disconnect", dev], 20)
+        time.sleep(0.5)
+    _run([adb, "reconnect", "offline"], 20)
     time.sleep(1.0)
-    _run([adb, "start-server"], 60)
-    time.sleep(2.0)
     _connect(adb, dev, log)
     if list_devices(adb).get(dev) == "device":
-        log(f"[adb] L2 重启 server 后恢复 {dev}")
+        log(f"[adb] L2 定向重连后恢复 {dev}")
         return dev
 
     # ---- L3：让 MuMuManager 拉起实例 / 纠正端口 ----
@@ -206,12 +207,13 @@ def resolve_device(adb: str, dev: str, vm_index: int | None = None,
     elif vm_index is not None:
         log("[adb] L3 未找到 MuMuManager.exe，跳过实例自愈")
 
-    # ---- L4：最后再重启一次 server ----
-    log("[adb] L4 最终兜底：再重启一次 adb server")
-    _run([adb, "kill-server"], 40)
+    # ---- L4：最终兜底定向重连（不全局 kill-server，保护并行实例） ----
+    log(f"[adb] L4 最终兜底：定向 disconnect/reconnect {dev}")
+    if ":" in dev:
+        _run([adb, "disconnect", dev], 20)
+        time.sleep(0.5)
+    _run([adb, "reconnect", "offline"], 20)
     time.sleep(1.0)
-    _run([adb, "start-server"], 60)
-    time.sleep(2.0)
     for _ in range(6):
         if _connect(adb, dev, log):
             log(f"[adb] L4 恢复 {dev}")

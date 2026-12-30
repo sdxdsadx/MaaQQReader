@@ -36,6 +36,7 @@ from . import theme
 from .commands import (
     build_adb_connect_command,
     build_adb_devices_command,
+    build_daily_coins_check_command,
     build_emulator_launch_command,
     build_handoff_command,
     build_run_task_command,
@@ -152,8 +153,8 @@ class QQReaderGui:
         self._build_main_panes()
         self._bind_shortcuts()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
-        self.root.after(100, self._drain_log_queue)
-        self.root.after(1000, self._tick_elapsed)
+        self._log_after_id: Optional[str] = self.root.after(100, self._drain_log_queue)
+        self._elapsed_after_id: Optional[str] = self.root.after(1000, self._tick_elapsed)
         self._log(
             "GUI 已启动。日常使用只需点击「一键执行今日任务」；"
             "需要调试时可选择1分钟试跑或单独运行任务。"
@@ -1105,7 +1106,7 @@ class QQReaderGui:
         targets = candidate_addresses(
             self._configured_adb_address,
             saved=self._adb_override,
-            extra=mumu_default_addresses(),
+            extra=mumu_default_addresses(only_open=True),
         )
         self._log("[模拟器] 正在扫描：" + "、".join(targets))
         self._device_hint_var.set("扫描中…")
@@ -1224,7 +1225,7 @@ class QQReaderGui:
         self._build_task_cards()
         self._save_settings(silent=True)
         self._log(
-            "[预设] 已选择今日流程：阅读→听书→游戏→奖励页广告→等级广告→外部应用"
+            "[预设] 已选择今日流程：阅读→听书→游戏→奖励页广告→等级广告→外部应用→周日转盘抽奖→每周阅读600分钟"
             if formal
             else "[预设] 已选择1分钟试跑：阅读→听书→游戏，各运行1次"
         )
@@ -1309,9 +1310,13 @@ class QQReaderGui:
             self._automation_exit_code = 2
             return
         self._log("[一键启动] 启动模拟器，设备就绪后自动启动 QQ 阅读")
+        is_mumu_launch = (
+            "mumumanager" in Path(command[0]).name.lower() and "launch" in command
+        )
         self._start_process(
             command,
             status="一键启动环境",
+            capture_output=not is_mumu_launch,
             on_finish=lambda code: self._on_emulator_finished(
                 code, launch_reader=True, run_daily=run_daily
             ),
@@ -1414,20 +1419,78 @@ class QQReaderGui:
         if not self._prepare_serial():
             return
         self._daily_cleanup_pending = True
+        self._daily_serial_mode = True
+        self._final_coins_report = None
         self._serial_plan = build_serial_plan(
             self._settings,
             self._catalog,
             order=[spec.key for spec in self._ordered_catalog],
         )
-        from ..daily_plan import completed_today, filter_completed_plans
-        done = completed_today((self._config.machine.record_dir, self.repo_root / "runtime" / "records"))
+        from ..daily_plan import (
+            DAILY_COINS_SUCCESS_THRESHOLD,
+            WEEKLY_TASKS,
+            completed_today,
+            daily_coins_verified_today,
+            filter_completed_plans,
+        )
+        record_dirs = (self._config.machine.record_dir, self.repo_root / "runtime" / "records")
+        coins_done = daily_coins_verified_today(record_dirs, threshold=DAILY_COINS_SUCCESS_THRESHOLD)
+        done = completed_today(record_dirs)
         self._serial_plan, skipped = filter_completed_plans(self._serial_plan, done)
         for key in skipped:
             self._log(f"[动态计划] {key} 今日已有成功证据, 跳过 ({done[key]})")
+        from ..tasks.sunday_lottery import is_sunday_business_day
+        from ..workflow import CHINA_TIMEZONE, business_day
+        skipped_by_schedule: List[str] = []
+        filtered_plan: List[TaskRunPlan] = []
+        weekday_names = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
+        today_weekday = weekday_names[business_day(datetime.now(CHINA_TIMEZONE)).weekday()]
+        for plan in self._serial_plan:
+            if (
+                plan.spec.key == "SundayLotteryFlow"
+                and not plan.settings.values.get("force_any_day")
+                and not is_sunday_business_day()
+            ):
+                skipped_by_schedule.append(plan.spec.key)
+                self._log(
+                    f"[动态计划] {plan.spec.key} 仅在周日运行（今日{today_weekday}），跳过"
+                )
+                continue
+            filtered_plan.append(plan)
+        self._serial_plan = filtered_plan
+        if coins_done is not None:
+            daily_skipped_by_coins = [
+                plan.spec.key for plan in self._serial_plan if plan.spec.key not in WEEKLY_TASKS
+            ]
+            self._serial_plan = [
+                plan for plan in self._serial_plan if plan.spec.key in WEEKLY_TASKS
+            ]
+            if not self._serial_plan:
+                cleanup_ok = self._cleanup_daily_emulator()
+                if cleanup_ok:
+                    self._log(
+                        f"[动态计划] 今日已确认获得赠币 {coins_done['coins']} > "
+                        f"{coins_done['threshold']}，今日任务已完成 ({coins_done['path']})"
+                    )
+                    self._set_status("今日赠币已达标，无需重复运行")
+                    self._automation_exit_code = 0
+                else:
+                    reason = "模拟器关停未确认"
+                    self._log(f"[串行失败] {reason}")
+                    self._set_status(reason)
+                    self._automation_exit_code = 1
+                return
+            remaining_weekly = ",".join(plan.spec.key for plan in self._serial_plan)
+            skipped_daily = ",".join(daily_skipped_by_coins) or "无"
+            self._log(
+                f"[动态计划] 今日已确认获得赠币 {coins_done['coins']} > "
+                f"{coins_done['threshold']}，跳过常规日常任务({skipped_daily})，"
+                f"继续执行未完成的每周任务({remaining_weekly})"
+            )
         if not self._serial_plan:
             cleanup_ok = self._cleanup_daily_emulator()
-            if skipped and cleanup_ok:
-                self._log("[动态计划] 已选任务今日均有成功证据")
+            if (skipped or skipped_by_schedule) and cleanup_ok:
+                self._log("[动态计划] 已选任务今日均有成功证据或非执行日跳过")
                 self._set_status("今日已完成，无需重复运行")
                 self._automation_exit_code = 0
             else:
@@ -1445,6 +1508,8 @@ class QQReaderGui:
             return
         if not self._prepare_serial():
             return
+        self._daily_serial_mode = False
+        self._final_coins_report = None
         settings = self._settings[spec.key].normalized(spec)
         self._serial_plan = [TaskRunPlan(spec=spec, settings=settings)]
         self._start_serial_plan()
@@ -1500,6 +1565,9 @@ class QQReaderGui:
         if self._stopping:
             return
         if self._serial_index >= len(self._serial_plan):
+            if self._should_run_final_coins_check():
+                self._start_final_coins_check()
+                return
             self._finish_serial()
             return
         config = self._require_config()
@@ -1587,6 +1655,9 @@ class QQReaderGui:
             self._finish_serial()
             return
         if self._serial_index >= len(self._serial_plan):
+            if self._should_run_final_coins_check():
+                self._start_final_coins_check()
+                return
             self._finish_serial()
             return
         self._set_current(f"等待 {self._interval_seconds()} 秒后检查现场")
@@ -1674,12 +1745,118 @@ class QQReaderGui:
             return shutdown_emulator(self._config.machine, self._log)
         return True
 
+    def _should_run_final_coins_check(self) -> bool:
+        """每日串行结束且仍有未完成必做项时，关模拟器前做一次终局赠币校验。"""
+        if not getattr(self, "_daily_serial_mode", False):
+            return False
+        if self._stopping or self._config is None or self._serial_run is None:
+            return False
+        if self._serial_run.state in {FlowRunState.CANCELLED, FlowRunState.BLOCKED_BY_CAPTCHA}:
+            return False
+        from ..daily_plan import OPTIONAL_TASKS, WEEKLY_TASKS, completed_today
+        record_dirs = (self._config.machine.record_dir, self.repo_root / "runtime" / "records")
+        done = completed_today(record_dirs, at=self._serial_run.captured_at)
+        for step in self._serial_run.steps:
+            key = step.snapshot.task_key
+            if (
+                step.state is FlowStepState.SUCCEEDED
+                or key in done
+                or key in OPTIONAL_TASKS
+                or key in WEEKLY_TASKS
+            ):
+                continue
+            return True
+        return False
+
+    def _start_final_coins_check(self) -> None:
+        config = self._require_config()
+        run = self._serial_run
+        if config is None or run is None:
+            self._finish_serial()
+            return
+        from ..daily_plan import DAILY_COINS_SUCCESS_THRESHOLD
+        report_path = (
+            Path(config.machine.record_dir)
+            / "daily_flows"
+            / f"{run.run_id}_final_coins.json"
+        )
+        python_executable, python_args = self._python_launcher(config)
+        command = build_daily_coins_check_command(
+            python_executable,
+            self.repo_root,
+            Path(self._config_var.get()),
+            report_path,
+            threshold=DAILY_COINS_SUCCESS_THRESHOLD,
+            python_args=python_args,
+        )
+        self._set_current(f"终局确认：检查今日已获赠币（> {DAILY_COINS_SUCCESS_THRESHOLD}）")
+        self._log(
+            f"[终局确认] 存在未全绿子项，关机前检查今日已获赠币（> {DAILY_COINS_SUCCESS_THRESHOLD}）\n"
+            f"      {command_preview(command)}"
+        )
+        self._start_process(
+            command,
+            status="终局确认：检查今日已获赠币",
+            on_finish=lambda code: self._on_final_coins_finished(code, report_path),
+        )
+
+    def _on_final_coins_finished(self, code: int, report_path: Path) -> None:
+        if self._stopping:
+            self._stop_serial_run()
+            return
+        report = load_handoff_report(report_path)
+        self._final_coins_report = report if isinstance(report, dict) and report else None
+        if self._final_coins_report and self._final_coins_report.get("verdict") == "CAPTCHA":
+            if self._serial_run is not None:
+                self._serial_run.state = FlowRunState.BLOCKED_BY_CAPTCHA
+            self._log("[终局确认] 发现验证码：停止并保留现场，等待人工。")
+            self._finish_serial()
+            return
+        if (
+            self._config is not None
+            and self._final_coins_report is not None
+            and self._final_coins_report.get("passed") is True
+            and self._final_coins_report.get("evidence")
+        ):
+            from ..daily_plan import (
+                DAILY_COINS_SUCCESS_THRESHOLD,
+                write_daily_coins_receipt,
+            )
+            coins = int(self._final_coins_report["coins"])
+            threshold = int(self._final_coins_report.get("threshold", DAILY_COINS_SUCCESS_THRESHOLD))
+            try:
+                receipt = write_daily_coins_receipt(
+                    self._config.machine.record_dir,
+                    coins,
+                    threshold=threshold,
+                    evidence=self._final_coins_report["evidence"],
+                    at=self._serial_run.captured_at if self._serial_run is not None else None,
+                )
+                self._log(
+                    f"[终局确认] 今日已获赠币 {coins} > {threshold}，判定今日任务成功（凭证：{receipt}）"
+                )
+            except ValueError as exc:
+                self._log(f"[终局确认] 凭证写入被拒: {exc}")
+        else:
+            reason = (
+                self._final_coins_report.get("reason")
+                if isinstance(self._final_coins_report, dict)
+                else f"exit={code}"
+            )
+            self._log(f"[终局确认] 今日已获赠币未达标或无法读取：{reason}")
+        self._finish_serial()
+
     def _finish_serial(self) -> None:
         cleanup_ok = self._cleanup_daily_emulator()
         run = self._serial_run
-        if run is not None and self._config is not None:
+        config = getattr(self, "_config", None)
+        if run is not None and config is not None:
             from ..daily_plan import reconcile_run
-            reconcile_run(run, (self._config.machine.record_dir, self.repo_root / "runtime" / "records"))
+            reconcile_run(
+                run,
+                (config.machine.record_dir, self.repo_root / "runtime" / "records"),
+                coins_report=getattr(self, "_final_coins_report", None),
+            )
             if cleanup_ok is False:
                 run.assessment["cleanup_error"] = "MUMU_SHUTDOWN_UNCONFIRMED"
                 if run.state is FlowRunState.SUCCEEDED:
@@ -1728,7 +1905,7 @@ class QQReaderGui:
             self._update_current_label()
             if self._serial_run is not None and self._busy:
                 self._refresh_steps_view()
-        self.root.after(1000, self._tick_elapsed)
+        self._elapsed_after_id = self.root.after(1000, self._tick_elapsed)
 
     # ------------------------------------------------------------- 进程管理
 
@@ -1737,6 +1914,7 @@ class QQReaderGui:
         command: Sequence[str],
         *,
         status: str,
+        capture_output: bool = True,
         on_finish: Optional[Callable[[int], None]] = None,
     ) -> None:
         if self._busy:
@@ -1745,18 +1923,28 @@ class QQReaderGui:
         self._process_reason = ""
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         try:
-            process = subprocess.Popen(
-                list(command),
-                cwd=str(self.repo_root),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                bufsize=1,
-                creationflags=creationflags,
-                env=child_env(os.environ, self._adb_override),
-            )
+            popen_kwargs: Dict[str, Any] = {
+                "cwd": str(self.repo_root),
+                "creationflags": creationflags,
+                "env": child_env(os.environ, self._adb_override),
+            }
+            if capture_output:
+                popen_kwargs.update(
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    bufsize=1,
+                )
+            else:
+                popen_kwargs.update(
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
+                )
+            process = subprocess.Popen(list(command), **popen_kwargs)
         except OSError as exc:
             self._process_reason = f"子进程启动失败：{exc}"
             self._log(f"[启动失败] {exc}")
@@ -1798,7 +1986,7 @@ class QQReaderGui:
                 if line.startswith("[reason] "):
                     self._process_reason = line.removeprefix("[reason] ")
                 self._log(line)
-        self.root.after(100, self._drain_log_queue)
+        self._log_after_id = self.root.after(100, self._drain_log_queue)
 
     def _on_process_finished(self, code: int) -> None:
         self._busy = False
@@ -1846,6 +2034,17 @@ class QQReaderGui:
             self._log(f"[停止失败] {exc}")
         self._set_status("正在停止…")
 
+    def cancel_timers(self) -> None:
+        """取消周期性 after 回调，避免窗口销毁或测试回收后残留悬空定时器。"""
+        for attr in ("_log_after_id", "_elapsed_after_id"):
+            timer_id = getattr(self, attr, None)
+            if timer_id is not None:
+                try:
+                    self.root.after_cancel(timer_id)
+                except tk.TclError:
+                    pass
+                setattr(self, attr, None)
+
     def _on_close(self) -> None:
         """关闭窗口时若仍有子进程在跑，先确认并终止，避免残留后台任务。"""
         if self._process is not None and self._process.poll() is None:
@@ -1856,6 +2055,7 @@ class QQReaderGui:
             self._closing_after_task = True
             self._stop_process()
             return
+        self.cancel_timers()
         if self._serial_run is not None and self._serial_run.state is FlowRunState.RUNNING:
             self._stop_serial_run()
         else:
@@ -1966,7 +2166,10 @@ class CoverCaptureDialog:
         ).pack(fill=tk.X, padx=12, pady=6)
         buttons = tk.Frame(top, bg=theme.SURFACE)
         buttons.pack(fill=tk.X, padx=12, pady=(0, 12))
-        ttk.Button(buttons, text="取消", command=top.destroy, style="Toolbar.TButton").pack(
+        self._closed = False
+        self._capture_thread: Optional[threading.Thread] = None
+        top.protocol("WM_DELETE_WINDOW", self.close)
+        ttk.Button(buttons, text="取消", command=self.close, style="Toolbar.TButton").pack(
             side=tk.RIGHT
         )
         ttk.Button(buttons, text="保存封面", command=self._save, style="Primary.TButton").pack(
@@ -1977,7 +2180,16 @@ class CoverCaptureDialog:
         )
         self._capture()
 
+    def close(self) -> None:
+        self._closed = True
+        try:
+            self._top.destroy()
+        except tk.TclError:
+            pass
+
     def _capture(self) -> None:
+        if self._closed:
+            return
         self._status_var.set(f"正在截图 {self._address} …")
 
         def worker() -> None:
@@ -1986,12 +2198,15 @@ class CoverCaptureDialog:
                 error = ""
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 png, error = None, str(exc)
+            if self._closed:
+                return
             try:
-                self._top.after(0, lambda: self._show(png, error))
-            except tk.TclError:
-                pass  # 对话框已关闭
+                self._top.after(0, lambda: None if self._closed else self._show(png, error))
+            except (tk.TclError, RuntimeError):
+                pass  # 对话框已关闭或主循环已退出
 
-        threading.Thread(target=worker, daemon=True).start()
+        self._capture_thread = threading.Thread(target=worker, daemon=True)
+        self._capture_thread.start()
 
     def _show(self, png: Optional[bytes], error: str) -> None:
         if png is None:

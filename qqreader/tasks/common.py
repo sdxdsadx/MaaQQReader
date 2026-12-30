@@ -114,6 +114,14 @@ def health_fatal_errors(keys: FeatureKeys) -> Tuple[FatalErrorSpec, ...]:
             ),
             hint="目标游戏当前无法进入（游戏侧问题，如错误码弹窗）；游戏区会轮换，次日重跑即可",
         ),
+        FatalErrorSpec(
+            name="game_entry_missing",
+            when=predicate(
+                lambda ctx: bool(ctx.get("game_entry_missing")),
+                "奖励页已滑到底部仍未找到「玩游戏领赠币」在线时长任务行",
+            ),
+            hint="奖励页当前无「玩游戏领赠币」在线时长任务行（可能今日已领完或暂未下发），禁止点击充值行并停止空转",
+        ),
     )
 
 

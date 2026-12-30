@@ -13,7 +13,9 @@
   getevent -pl 自动探测，B 协议（TRACKING_ID/X/Y/BTN_TOUCH/SYN），
   ease-out 变速 + y 抖动 + 过冲微回调轨迹（匀速直线会被指纹识别回弹）；
 * 滑后等 settle(2.5s) 让校验动画走完再复查；
-* 检测不到轨道时等 2s 重截图再试（弹窗过渡态），连续两轮检测不到才放弃；
+* 检测不到轨道时等 2s 重截图再试（弹窗过渡态；2026-12-08 实测轨道约在 OCR
+  命中验证码文案 **7 秒后**才渲染出来），连续 DETECT_FAIL_STREAK(=4) 轮
+  检测不到才判 DETECT_FAIL；
 * 成功判据：OCR 无验证码文案（安全验证/拖动滑块/完成拼图），且出现
   奖励页特征（看小视频领好礼/今日已获赠币/玩游戏领赠币等）；
 * 注入兜底（2026-11-24 实机）：MuMu 的「Xiaomi Input」**不接收** sendevent 的
@@ -52,6 +54,16 @@ OUT = _ROOT / "runtime" / "screenshots" / "captcha_live" / time.strftime("%Y%m%d
 
 CAPTCHA_KEYS = ("安全验证", "拖动下方滑块", "拖动滑块", "滑动验证", "完成拼图")
 REWARD_KEYS = ("今日已获赠币", "看小视频领好礼", "玩游戏领赠币", "获奖记录", "明日再来")
+
+# 检测容忍（2026-12-08 实机，runtime/logs/daily/ads.log）：验证弹窗有约 7s 的渲染/过渡
+# 时间——OCR 早就看到「安全验证 / 拖动下方滑块完成拼图」，轨道却还没画出来：
+#   09:05:35 [r1] OCR 命中 → 09:05:37 [r1] track=(0,0,0,0) → 09:05:38 [r2] 同样
+#   → 「连续 2 轮检测不到轨道 → 放弃」，rc=2 只用 8.0s；两次共 16s 就
+#   BLOCKED_BY_CAPTCHA。同一页面 09:13:48 才 detect=FOUND（OCR 后约 7s）。
+# 因此把「连续检测不到即放弃」的阈值从 2 提到 4（每轮仍等 DETECT_RETRY_GAP=2s，
+# 纯等待上限 (4-1)*2=6s，加 OCR 耗时单次尝试约 12s），verdict 语义不变。
+DETECT_FAIL_STREAK = 4
+DETECT_RETRY_GAP = 2.0
 
 
 def ocr_texts(client, shot) -> list:
@@ -185,13 +197,18 @@ def main() -> int:
                 history.append((round_no, 0, "ALREADY_GONE"))
                 break
             if not d.found:
-                # 过渡态：等 2s 重截图；连续两轮检测不到才放弃。
+                # 过渡态（2026-12-08）：能走到这里说明 OCR 仍判 CAPTCHA_ON=True，只是
+                # 轨道还没渲染出来 → 等 2s 重截图再试；连续 DETECT_FAIL_STREAK 轮
+                # 检测不到才放弃（WAIT_REDETECT=继续等、DETECT_FAIL=放弃，语义不变）。
                 redetect_streak += 1
-                if redetect_streak >= 2:
+                if redetect_streak >= DETECT_FAIL_STREAK:
                     print(f"[r{round_no}] 连续 {redetect_streak} 轮检测不到轨道 → 放弃")
                     history.append((round_no, 0, "DETECT_FAIL"))
                     break
-                time.sleep(2.0)
+                print(f"[r{round_no}] 过渡态：第 {redetect_streak}/{DETECT_FAIL_STREAK} 轮"
+                      f"未检测到轨道（CAPTCHA_ON=True）→ {DETECT_RETRY_GAP:g}s 后重截图",
+                      flush=True)
+                time.sleep(DETECT_RETRY_GAP)
                 history.append((round_no, 0, "WAIT_REDETECT"))
                 continue
             redetect_streak = 0

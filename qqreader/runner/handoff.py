@@ -31,13 +31,12 @@ from typing import Callable, List, Optional, Sequence, Tuple
 
 from ..maa.client import Box, MaaClient
 from ..page.blocking_popup import find_blocking_popup
+from ..page.captcha_markers import CAPTCHA_MARKERS
 
 OcrBox = Tuple[str, Box]
 Sleep = Callable[[float], None]
 
 KEYCODE_BACK = 4
-
-CAPTCHA_MARKERS = ("安全验证", "拖动下方滑块", "拖动滑块", "滑动验证", "完成拼图")
 #: 书架页独有的文本；底部「书架」tab 在所有主页 tab 上都有，不能单独作依据。
 SHELF_MARKERS = ("本周未开始阅读", "时长兑赠币", "我的笔记", "签到领赠币")
 #: 书籍进度行「84章/372章」；不能用子串「章/」，它会误中书城横幅「勋章/装扮限时返场」（QQR-55）。

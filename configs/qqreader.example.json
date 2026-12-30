@@ -28,26 +28,50 @@
   "tasks": {
     "DailyReadingFlow": {
       "enabled": true,
-      "timeout_seconds": 5400,
+      "timeout_seconds": 2580,
       "retry": 2,
       "feature_overrides": {}
     },
     "DailyAudiobookFlow": {
       "enabled": true,
-      "timeout_seconds": 3000,
+      "timeout_seconds": 2520,
       "retry": 2,
       "feature_overrides": {}
     },
     "DailyAdFlow": {
       "enabled": true,
-      "timeout_seconds": 2700,
+      "timeout_seconds": 1800,
       "retry": 3,
       "feature_overrides": {}
     },
     "DailyGameFlow": {
       "enabled": true,
-      "timeout_seconds": 1800,
+      "timeout_seconds": 2160,
       "retry": 3,
+      "feature_overrides": {}
+    },
+    "DailyLevelAdFlow": {
+      "enabled": true,
+      "timeout_seconds": 900,
+      "retry": 2,
+      "feature_overrides": {}
+    },
+    "DailyExternalAppFlow": {
+      "enabled": true,
+      "timeout_seconds": 300,
+      "retry": 2,
+      "feature_overrides": {}
+    },
+    "SundayLotteryFlow": {
+      "enabled": true,
+      "timeout_seconds": 300,
+      "retry": 2,
+      "feature_overrides": {}
+    },
+    "WeeklyReadingFlow": {
+      "enabled": true,
+      "timeout_seconds": 5400,
+      "retry": 2,
       "feature_overrides": {}
     }
   }

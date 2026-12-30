@@ -94,7 +94,7 @@ def log(msg: str) -> None:
     print(line, flush=True)
     try:
         LOG_DIR.mkdir(parents=True, exist_ok=True)
-        with open(LOG_FILE, "a", encoding="utf-8") as f:
+        with open(LOG_DIR / "mvp_daily.txt", "a", encoding="utf-8") as f:
             f.write(line + "\n")
     except OSError:
         pass
@@ -665,8 +665,23 @@ def _repair_mojibake(txt: str) -> str:
     return fixed if "礼物" in fixed else txt
 
 
-def _decode_console(raw: bytes) -> tuple[str, str]:
+# --- 广告空转收敛与超时边界（2026-11-29 调优）-----------------------------------
+#: 单轮 mvp_ad_flow.py 子进程超时（秒）：覆盖 35s 观看 + 最慢 180s 滑块求解 + 导航冗余，
+#: 从 480s（8 分钟）收紧至 270s（4.5 分钟），减少单轮卡死空等。
+AD_ROUND_TIMEOUT_SECONDS = 270
+#: 连续 N 轮返回 AD_INVENTORY_UNAVAILABLE（无二次计时/无结算素材）即提前停止，
+#: 避免实机连续 36 轮空转 31–45 分钟；普通无涨干广告不触发此熔断。
+AD_INVENTORY_CONSECUTIVE_LIMIT = 3
+#: 连续 N 轮单次子进程超时即提前收尾，避免整批无限重试。
+AD_ROUND_TIMEOUT_CONSECUTIVE_LIMIT = 2
+#: 单独运行 mvp_daily.py 时广告段默认总超时（分钟）。
+DEFAULT_AD_FLOW_TIMEOUT_MINUTES = 30.0
+
+
+def _decode_console(raw: bytes | str) -> tuple[str, str]:
     """按字节显式解码子进程输出：先 UTF-8，再 GBK，绝不用默认 locale。"""
+    if isinstance(raw, str):
+        return _repair_mojibake(raw), "str"
     if raw.startswith(b"\xef\xbb\xbf"):
         raw = raw[3:]
     for codec in ("utf-8", "gbk"):
@@ -675,6 +690,20 @@ def _decode_console(raw: bytes) -> tuple[str, str]:
         except UnicodeDecodeError:
             continue
     return _repair_mojibake(raw.decode("utf-8", "replace")), "utf-8?replace"
+
+
+def _combine_console_output(stdout, stderr) -> bytes | str:
+    """兼容真实 bytes 输出与单元测试中的 str 桩输出。"""
+    if isinstance(stdout, str) or isinstance(stderr, str):
+        def _to_str(chunk) -> str:
+            if not chunk:
+                return ""
+            if isinstance(chunk, bytes):
+                return _decode_console(chunk)[0]
+            return str(chunk)
+
+        return _to_str(stdout) + _to_str(stderr)
+    return (stdout or b"") + (stderr or b"")
 
 
 def _record_parse_error(attempts: int, codec: str, rc, last: str, run_log: Path) -> None:
@@ -756,7 +785,7 @@ def _gift_count(path: Path = None, client=None):
 
 
 def step_ads(py: str, target: int, full: bool = False, config_path=None,
-             client=None) -> dict:
+             client=None, timeout_seconds: float | None = None) -> dict:
     """广告：--ads N 新增 N 个；--ads-full 一直刷到今日上限（12/12）。
 
     mvp_ad_flow 每拿到 1 个就 VERDICT PASS 收工（内部 break），所以在它外面循环。
@@ -787,13 +816,32 @@ def step_ads(py: str, target: int, full: bool = False, config_path=None,
         return {"step": "ads", "ok": True,
                 "evidence": {"already_full": True, "final": start_n, "cap": cap}}
 
-    gains, attempts, dry, outs = 0, 0, 0, []
+    gains, attempts, dry = 0, 0, 0
+    run_log.parent.mkdir(parents=True, exist_ok=True)
+    run_log.write_text("", encoding="utf-8")
     parse_errors = 0
     restarts_used = 0      # 只统计内层实际重启次数（额度由 mvp_ad_flow 分账）
+    inventory_unavailable_streak = 0
+    round_timeout_streak = 0
+    total_timed_out = False
+    deadline = (
+        time.monotonic() + float(timeout_seconds)
+        if timeout_seconds is not None and float(timeout_seconds) > 0
+        else None
+    )
     last = ""
     quota_full = False
     final_count = None
     for i in range(36 if full else min(want * 4 + 6, 36)):
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                total_timed_out = True
+                log(f"   广告段达到总超时上限（{float(timeout_seconds) / 60.0:g} 分钟），停止后续空跑")
+                break
+            round_timeout = min(float(AD_ROUND_TIMEOUT_SECONDS), max(5.0, remaining))
+        else:
+            round_timeout = AD_ROUND_TIMEOUT_SECONDS
         attempts = i + 1
         # 2026-11-24：第一次就带 --bounded-restart。启动残留清理必须有这个开关
         # 才有权重启，否则前两轮只能 exit 3 白跑（11-24 10:01 的残留清理就是被
@@ -801,20 +849,65 @@ def step_ads(py: str, target: int, full: bool = False, config_path=None,
         # 分账并有硬上限（residue 1 次 / deadpage 3 次，跨进程令牌），不会退化成
         # 无限重启。
         bounded = True
-        r = subprocess.run([py, str(ROOT / "scripts" / "mvp_ad_flow.py"),
-                            "--config", str(config_path or ROOT / "configs" / "qqreader.local.json"),
-                            "--mode", "browse", "--wait", "35",
-                            "--rounds", "1", "--allow-close",
-                            "--tag", "daily", *(["--stop-at-quota"] if full else []),
-                            *(["--bounded-restart"] if bounded else [])],
-                           capture_output=True, timeout=480,
-                           cwd=str(ROOT),
-                           env={**os.environ, "PYTHONIOENCODING": "utf-8"},
-                           creationflags=_NO_WINDOW)
-        last, codec = _decode_console((r.stdout or b"") + (r.stderr or b""))
+        try:
+            r = subprocess.run([py, str(ROOT / "scripts" / "mvp_ad_flow.py"),
+                                "--config", str(config_path or ROOT / "configs" / "qqreader.local.json"),
+                                "--mode", "browse", "--wait", "35",
+                                "--rounds", "1", "--allow-close",
+                                "--tag", "daily", *(["--stop-at-quota"] if full else []),
+                                *(["--bounded-restart"] if bounded else [])],
+                               capture_output=True, timeout=round_timeout,
+                               cwd=str(ROOT),
+                               env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                               creationflags=_NO_WINDOW)
+        except subprocess.TimeoutExpired as exc:
+            round_timeout_streak += 1
+            dry += 1
+            inventory_unavailable_streak = 0
+            last, _codec = _decode_console(_combine_console_output(exc.stdout, exc.stderr))
+            last = last.replace("\r\n", "\n").replace("\r", "\n")
+            with run_log.open("a", encoding="utf-8", errors="replace") as fh:
+                fh.write(
+                    f"{'' if attempts == 1 else chr(10)}"
+                    f"===== 第{attempts}次（TIMEOUT >{round_timeout:g}s）=====\n{last}"
+                )
+            log(
+                f"   第{attempts}次：单轮广告超过 {round_timeout:g}s 超时"
+                f"（连续 {round_timeout_streak}/{AD_ROUND_TIMEOUT_CONSECUTIVE_LIMIT} 次）"
+            )
+            if round_timeout_streak >= AD_ROUND_TIMEOUT_CONSECUTIVE_LIMIT:
+                log_path.write_text(last, encoding="utf-8", errors="replace")
+                reason = (
+                    f"AD_ROUND_TIMEOUT：连续 {round_timeout_streak} 轮单次广告超过 "
+                    f"{round_timeout:g}s，提前停止空跑"
+                )
+                log(f"   {reason}")
+                return {
+                    "step": "ads",
+                    "ok": False,
+                    "rc": 11,
+                    "evidence": {
+                        "want": want,
+                        "goal": goal,
+                        "start": start_n,
+                        "gains": gains,
+                        "final": final_count if full else _gift_count_from_text(last),
+                        "attempts": attempts,
+                        "parse_errors": parse_errors,
+                        "round_timeouts": round_timeout_streak,
+                        "reason": reason,
+                        "log": str(run_log),
+                    },
+                }
+            continue
+        round_timeout_streak = 0
+        last, codec = _decode_console(_combine_console_output(r.stdout, r.stderr))
         last = last.replace("\r\n", "\n").replace("\r", "\n")
-        outs.append(f"===== 第{attempts}次（exit={r.returncode}）=====\n{last}")
-        run_log.write_text("\n".join(outs), encoding="utf-8", errors="replace")
+        with run_log.open("a", encoding="utf-8", errors="replace") as fh:
+            fh.write(
+                f"{'' if attempts == 1 else chr(10)}"
+                f"===== 第{attempts}次（exit={r.returncode}）=====\n{last}"
+            )
         if r.returncode == 21 or "BLOCKED_BY_CAPTCHA:" in last:
             log_path.write_text(last, encoding="utf-8", errors="replace")
             raise AdCaptchaBlocked("BLOCKED_BY_CAPTCHA: 验证码阻塞，需人工；日志=" + str(run_log))
@@ -862,8 +955,13 @@ def step_ads(py: str, target: int, full: bool = False, config_path=None,
         if got:
             gains += 1
             dry = 0
+            inventory_unavailable_streak = 0
         else:
             dry += 1
+            if "AD_INVENTORY_UNAVAILABLE" in last:
+                inventory_unavailable_streak += 1
+            else:
+                inventory_unavailable_streak = 0
         if not full and gains >= want:
             log(f"   新增达标 +{gains} → {now}/{goal}")
             break
@@ -871,6 +969,30 @@ def step_ads(py: str, target: int, full: bool = False, config_path=None,
                           and now >= goal):
             log(f"   数量已达标 {now}/{goal}")
             break
+        if inventory_unavailable_streak >= AD_INVENTORY_CONSECUTIVE_LIMIT:
+            log_path.write_text(last, encoding="utf-8", errors="replace")
+            reason = (
+                f"AD_INVENTORY_UNAVAILABLE：连续 {inventory_unavailable_streak} 轮均为"
+                "无二次计时/无结算素材，提前收敛停止空跑"
+            )
+            log(f"   {reason}")
+            return {
+                "step": "ads",
+                "ok": False,
+                "rc": r.returncode or 4,
+                "evidence": {
+                    "want": want,
+                    "goal": goal,
+                    "start": start_n,
+                    "gains": gains,
+                    "final": final_count if full else _gift_count_from_text(last),
+                    "attempts": attempts,
+                    "parse_errors": parse_errors,
+                    "inventory_unavailable_streak": inventory_unavailable_streak,
+                    "reason": reason,
+                    "log": str(run_log),
+                },
+            }
         if dry and dry % 3 == 0:
             log(f"   连续 {dry} 次没涨, 下一轮重新进入广告入口, 仍以目标计数验收")
         # No dry-streak cutoff: individual no-fill ads are not quota evidence.
@@ -887,11 +1009,13 @@ def step_ads(py: str, target: int, full: bool = False, config_path=None,
                                and goal > start_n and final is not None
                                and final >= goal)
     reason = None
-    if not ok and parse_errors and parse_errors >= attempts:
+    if not ok and total_timed_out:
+        reason = f"AD_FLOW_TIMEOUT：广告段达到总超时上限（{float(timeout_seconds) / 60.0:g} 分钟）"
+    elif not ok and parse_errors and parse_errors >= attempts:
         reason = f"PARSE_ERROR：{attempts} 轮内层输出都没有解析出礼物计数（原文见 {run_log}）"
     suffix = f" 原因={reason}" if reason else ""
     log(f"   累计新增 {gains} 个，最终 {final}/{goal} → {'PASS' if ok else 'FAIL'}{suffix}（日志 {run_log}）")
-    return {"step": "ads", "ok": ok, "rc": 0,
+    return {"step": "ads", "ok": ok, "rc": 11 if (not ok and total_timed_out) else 0,
             "evidence": {"want": want, "goal": goal, "start": start_n,
                          "gains": gains, "final": final,
                          "attempts": attempts, "parse_errors": parse_errors,
@@ -1309,6 +1433,9 @@ def _main() -> int:
                     help="本次新增广告数；0 = 刷满今日上限 12")
     ap.add_argument("--ads-full", action="store_true",
                     help="广告一直循环到今日上限（12/12）")
+    ap.add_argument("--ad-timeout-minutes", type=float,
+                    default=DEFAULT_AD_FLOW_TIMEOUT_MINUTES,
+                    help="广告段总超时（分钟，默认 30）")
     ap.add_argument("--play-seconds", type=int, default=1800,
                     help="听书实际播放秒数（每日任务 30 分钟 = 1800）")
     ap.add_argument("--quick", action="store_true",
@@ -1366,13 +1493,16 @@ def _main() -> int:
             # 真挂 20 分钟后页面残留多，广告（子进程+自带归位）在干净状态更稳。
             if not args.skip_ad:
                 results.append(step_ads(py, args.ads, full=args.ads_full or args.ads <= 0,
-                                        config_path=args.config, client=client))
+                                        config_path=args.config, client=client,
+                                        timeout_seconds=args.ad_timeout_minutes * 60.0))
             if not args.skip_game:
                 results.append(step_game(client, adb, dev, args.game_minutes))
 
     # 其余段全跳过时，单独跑广告也得能跑（--only-ads 场景）
     if not args.skip_ad and not any(r.get("step") == "ads" for r in results):
-        results.append(step_ads(py, args.ads, full=args.ads_full or args.ads <= 0, config_path=args.config))
+        results.append(step_ads(py, args.ads, full=args.ads_full or args.ads <= 0,
+                                config_path=args.config,
+                                timeout_seconds=args.ad_timeout_minutes * 60.0))
 
     # ---- 汇总 ----
     log("=" * 62)

@@ -83,8 +83,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--timeout-minutes",
         type=float,
-        default=30.0,
-        help="任务独立超时（分钟），默认 30",
+        default=36.0,
+        help="任务独立超时（分钟），默认 36",
     )
     parser.add_argument("--max-steps", type=int, default=2000)
     parser.add_argument("--quiet", action="store_true", help="不打印每次观测")
@@ -107,9 +107,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         keys = DEFAULT_FEATURE_KEYS
         catalog = FeatureCatalog.from_feature_keys(
             keys,
-            # 「在线玩」顶部 tab 在 y≈150；游戏卡按钮在下半屏。限定 ROI，
-            # 避免 OCR 定位到不可点击的顶部 tab。
-            rois={"game_ocr_online_play": (0, 800, 720, 1280)},
+            # 「在线玩」顶部 tab 在 y≈150；游戏卡按钮在下半屏（Maa ROI 为 [x,y,w,h]）。
+            rois={"game_ocr_online_play": (0, 800, 720, 480)},
         )
         observer = LoggingObserver(
             MaaPageObserver(

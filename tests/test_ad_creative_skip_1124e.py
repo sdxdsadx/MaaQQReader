@@ -77,7 +77,9 @@ def test_contradictory_legacy_record_is_normalised_on_read():
     with _tmpdir() as tmp:
         target = Path(tmp) / "ad_creative_skip_20261124.json"
         target.write_text(json.dumps(legacy, ensure_ascii=False, indent=2), encoding="utf-8")
-        with patch.object(flow, "CREATIVE_SKIP_DIR", Path(tmp)):
+        with patch.object(flow, "CREATIVE_SKIP_DIR", Path(tmp)), patch.object(
+            flow.time, "strftime", return_value="20261124"
+        ):
             assert flow.is_creative_skipped(SIG) is False       # 已结算 → 不跳过
             entry = flow.load_creative_skips()["creatives"][SIG]
             assert entry["strikes"] == 0

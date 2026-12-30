@@ -40,13 +40,17 @@ set "CONFIG=%ROOT%configs\qqreader.local.json"
 set "PS=powershell -NoProfile -ExecutionPolicy Bypass -Command"
 rem MuMu 安装目录: 本机配置的 emulator_path 是 MuMuManager.exe 时以它为准
 rem (启动QQReaderGUI.cmd 会自动探测并回写), 否则用默认安装位置.
-set "MUMU_DIR=D:\Program Files\Netease\MuMu Player 12\shell"
+set "MUMU_DIR=D:\Program Files\Netease\MuMu\nx_main"
 if exist "%CONFIG%" (
   for /f "usebackq delims=" %%i in (`%PS% "try{ $e=[string](Get-Content -Raw -Encoding UTF8 -LiteralPath '%CONFIG%' | ConvertFrom-Json).machine.emulator_path; if($e -like '*MuMuManager.exe'){ Split-Path -Parent $e } }catch{}"`) do set "MUMU_DIR=%%i"
 )
 set "MUMUMGR=%MUMU_DIR%\MuMuManager.exe"
 set "ADB=%MUMU_DIR%\adb.exe"
-if defined QQREADER_EMULATOR_INDEX (set "VMINDEX=%QQREADER_EMULATOR_INDEX%") else (set "VMINDEX=0")
+set "VMINDEX=4"
+if exist "%CONFIG%" (
+  for /f "usebackq delims=" %%i in (`%PS% "try{ $v=(Get-Content -Raw -Encoding UTF8 -LiteralPath '%CONFIG%' | ConvertFrom-Json).machine.emulator_vm_index; if($null -ne $v){ Write-Host $v } }catch{}"`) do set "VMINDEX=%%i"
+)
+if defined QQREADER_EMULATOR_INDEX set "VMINDEX=%QQREADER_EMULATOR_INDEX%"
 
 set "MODE=gui"
 set "COLD="
@@ -111,6 +115,7 @@ chcp 936 >nul
 if defined PYCFG if exist "%PYCFG%" set "PYEXE=%PYCFG%"
 if not defined PYEXE if exist "%ROOT%.venv\Scripts\python.exe" set "PYEXE=%ROOT%.venv\Scripts\python.exe"
 if not defined PYEXE ( py -3.10 -c "import sys" >nul 2>nul && set "PYEXE=py -3.10" )
+if not defined PYEXE ( py -3 -c "import sys" >nul 2>nul && set "PYEXE=py -3" )
 if not defined PYEXE ( python -c "import sys" >nul 2>nul && set "PYEXE=python" )
 if not defined PYEXE (
   echo [ERROR] 未找到 Python 3.10。请安装 Python 3.10 或创建 .venv。

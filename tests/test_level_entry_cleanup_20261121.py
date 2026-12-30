@@ -57,7 +57,7 @@ def test_unknown_page_records_evidence_without_blind_actions():
     client.recognize.return_value.text_boxes.return_value = [("读不到等级页", (20, 60, 120, 25))]
     failure = {}
     with tempfile.TemporaryDirectory() as directory, patch.object(
-        level_ad, "read_level_boxes", side_effect=[[], [("等级", (100, 220, 50, 24))]] + [[]] * 5,
+        level_ad, "read_level_boxes", side_effect=[[], [("等级", (100, 220, 50, 24))]] + [[]] * 6,
     ), patch.object(level_ad, "check_handoff", return_value=SimpleNamespace(
         verdict=HandoffVerdict.READY,
     )), patch.object(level_ad, "blank_shop_ad_close", return_value=None), patch.object(

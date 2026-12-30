@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import re
+import socket
 from pathlib import Path
 from typing import Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
@@ -17,14 +18,39 @@ ADB_ADDRESS_ENV = "QQREADER_ADB_ADDRESS"
 #: MuMu 12 多开实例的默认 ADB 端口：16384 + 32 × 实例序号。
 MUMU_BASE_PORT = 16384
 MUMU_PORT_STEP = 32
-MUMU_SCAN_INSTANCES = 4
+MUMU_SCAN_INSTANCES = 8
 
 _HOST_PORT = re.compile(r"^[A-Za-z0-9.\-]+:(\d{1,5})$")
 _SERIAL = re.compile(r"^[A-Za-z0-9._:\-]+$")
 
 
-def mumu_default_addresses(count: int = MUMU_SCAN_INSTANCES) -> List[str]:
-    return [f"127.0.0.1:{MUMU_BASE_PORT + MUMU_PORT_STEP * index}" for index in range(count)]
+def _is_port_open(address: str, timeout: float = 0.2) -> bool:
+    """快速探测本地 TCP 端口是否监听，避免对未启动实例逐个 adb connect 超时。"""
+    if ":" not in address:
+        return True
+    host, _, port_str = address.rpartition(":")
+    try:
+        port = int(port_str)
+    except ValueError:
+        return False
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def mumu_default_addresses(
+    count: int = MUMU_SCAN_INSTANCES,
+    *,
+    only_open: bool = False,
+) -> List[str]:
+    addresses = [
+        f"127.0.0.1:{MUMU_BASE_PORT + MUMU_PORT_STEP * index}" for index in range(count)
+    ]
+    if only_open:
+        return [addr for addr in addresses if _is_port_open(addr)]
+    return addresses
 
 
 def validate_address(raw: str) -> str:

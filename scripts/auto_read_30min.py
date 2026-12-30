@@ -63,6 +63,7 @@ if str(ROOT) not in sys.path:
 
 from qqreader.config import load_config
 from qqreader.page.blocking_popup import find_blocking_popup
+from qqreader.tasks.book_rewind import RewindStatus, rewind_finished_book_to_start
 
 LOG = ROOT / "runtime" / "logs" / "auto_read.log"
 
@@ -105,7 +106,11 @@ NON_SHELF_MARKERS = (
 # 停在奖励页，被判成书架 → 白名单拒绝 exit 3）。
 REWARD_PAGE_MARKERS = ("今日已获赠币", "每日阅读领赠币", "看小视频领好礼", "签到提醒", "获奖记录")
 # 书城首页/排行榜的频道与榜单文案；命中 2 个以上即判定为书城，不是书架。
-BOOKSTORE_MARKERS = ("男生", "女生", "排行榜", "本周强推", "今日必读", "高分必读")
+# 与 qqreader/reward/nav.py::_BOOKSTORE_MARKERS 保持同步（含 16 周年子页词）。
+BOOKSTORE_MARKERS = (
+    "男生", "女生", "同人", "出版", "听书", "免费",
+    "排行榜", "本周强推", "今日必读", "高分必读", "书库", "全场听书得赠币",
+)
 # 回书架时确认不了页面的受控重试次数（每次都重新截图确认）。
 SHELF_CONFIRM_ATTEMPTS = 3
 SHELF_RECHECK_SECONDS = 3.0
@@ -208,6 +213,10 @@ def swipe(x1: int, y1: int, x2: int, y2: int, duration_ms: int) -> None:
     adb("shell", "input", "swipe", str(a), str(b), str(c), str(d), str(duration_ms))
 
 
+def long_press(x: int, y: int, duration_ms: int = 1200) -> None:
+    swipe(x, y, x, y, duration_ms)
+
+
 _screen_size: tuple[int, int] | None = None
 
 
@@ -296,6 +305,9 @@ def wait_reader_page(timeout: float = 8.0) -> bool:
     return False
 
 
+_LAST_OCR_CAPTURE_FAILED = False
+
+
 def ocr_boxes() -> list[tuple[str, tuple[int, int, int, int]]]:
     """用 Maa 截图 + OCR 取全屏文本框。
 
@@ -307,6 +319,8 @@ def ocr_boxes() -> list[tuple[str, tuple[int, int, int, int]]]:
     Maa 的截图/OCR 走独立通道，不依赖会随命令结束而消失的 adb server，
     比裸 adb 更可靠。
     """
+    global _LAST_OCR_CAPTURE_FAILED
+    _LAST_OCR_CAPTURE_FAILED = False
     if _client is None:
         return []
     try:
@@ -314,6 +328,7 @@ def ocr_boxes() -> list[tuple[str, tuple[int, int, int, int]]]:
         result = _client.recognize("OCR", {}, shot)
         boxes = list(result.text_boxes())
     except Exception as exc:  # noqa: BLE001 - OCR 失败按「读不到」处理
+        _LAST_OCR_CAPTURE_FAILED = True
         log(f"OCR 读取失败：{exc}")
         return []
     # 每次新帧都检查，包括关弹窗、回书架、点击书目和中断恢复的内部复查。
@@ -327,9 +342,16 @@ def ocr_boxes() -> list[tuple[str, tuple[int, int, int, int]]]:
 def find_text(
     boxes: list[tuple[str, tuple[int, int, int, int]]], needle: str
 ) -> tuple[str, tuple[int, int, int, int]] | None:
-    """在 OCR 结果里找包含 needle 的框（忽略空白差异）。"""
+    """在 OCR 结果里找包含 needle 的框（忽略空白差异）。
+
+    单字符关闭符号（×/X/x）强制排除 Android 状态栏（720x1280 下 y<=35），
+    防止把系统通知图标误点为弹窗关闭按钮。
+    """
     compact = needle.replace(" ", "")
+    is_single_close = compact in {"×", "X", "x"}
     for text, box in boxes:
+        if is_single_close and box[1] <= 35:
+            continue
         if compact and compact in text.replace(" ", ""):
             return text, box
     return None
@@ -560,6 +582,7 @@ class ReadingBlockedByCaptcha(RuntimeError):
 
 
 ALLOWED_BOOK_KEYWORDS = ("宇智波",)
+FINISHED_BOOK_MARKERS = ("已读完整本", "已读完")
 # 本次运行实际使用的书名关键词；GUI「小说书名」经 run_task.py 以 --book 传入。
 _allowed_keywords: tuple[str, ...] = ALLOWED_BOOK_KEYWORDS
 
@@ -577,12 +600,20 @@ def parse_book_keywords(raw: str | None) -> tuple[str, ...]:
     return keywords or ALLOWED_BOOK_KEYWORDS
 
 
-def record_page_evidence(reason: str, boxes: list[tuple[str, tuple[int, int, int, int]]]) -> None:
+def record_page_evidence(
+    reason: str,
+    boxes: list[tuple[str, tuple[int, int, int, int]]],
+    *,
+    save_screenshot: bool = True,
+) -> None:
     """失败现场：页面类型、完整 OCR 与截图（QQR-55：不能只留下 exit 3）。"""
     page = classify_page(boxes)
     full = " | ".join(t for t, _ in boxes) or "（无文本）"
     log(f"现场记录：{reason}；页面类型={page}；完整 OCR：{full}")
-    if _client is None or _evidence_dir is None:
+    if not save_screenshot or _client is None or _evidence_dir is None:
+        return
+    if _adb_path and not capture_available():
+        log("现场截图跳过：当前页面禁止截屏，避免 Maa OCR 长时间重连超时")
         return
     try:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -633,28 +664,90 @@ def confirm_allowed_book_on_shelf(attempts: int = SHELF_CONFIRM_ATTEMPTS) -> str
     raise RuntimeError(f"{attempts} 次回书架后仍无法确认书架（最后页面：{page}）")
 
 
-def locate_allowed_book_ui(
+def _same_column_below(
+    book_box: tuple[int, int, int, int],
+    other_box: tuple[int, int, int, int],
+    *,
+    max_dy: int = 110,
+    max_dx: int = 100,
+) -> bool:
+    dy = other_box[1] - book_box[1]
+    return 0 < dy <= max_dy and abs(other_box[0] - book_box[0]) <= max_dx
+
+
+def is_book_finished_on_shelf(
+    boxes: list[tuple[str, tuple[int, int, int, int]]],
+    book_box: tuple[int, int, int, int],
+) -> bool:
+    """判断书架上指定书目框正下方同列是否标有「已读完整本/已读完」。"""
+    for text, box in boxes:
+        if not _same_column_below(book_box, box):
+            continue
+        compact = text.replace(" ", "")
+        if any(marker in compact for marker in FINISHED_BOOK_MARKERS):
+            return True
+    return False
+
+
+def _has_shelf_badge_below(
+    boxes: list[tuple[str, tuple[int, int, int, int]]],
+    book_box: tuple[int, int, int, int],
+) -> bool:
+    for text, box in boxes:
+        if not _same_column_below(book_box, box):
+            continue
+        compact = text.replace(" ", "")
+        if any(marker in compact for marker in FINISHED_BOOK_MARKERS) or SHELF_PROGRESS_PATTERN.search(compact):
+            return True
+    return False
+
+
+def locate_allowed_book_entry(
     boxes: list[tuple[str, tuple[int, int, int, int]]] | None = None,
-) -> tuple[tuple[int, int, int, int] | None, str]:
-    """在书架上用 OCR 定位白名单书目，返回 (box 或 None, 说明)。
+) -> tuple[tuple[int, int, int, int] | None, str, bool]:
+    """在书架上定位白名单书目，返回 ``(box 或 None, 说明, 是否已读完)``。
 
-    判定依据是 **书架上 OCR 到的书名**，不是正文页顶部 OCR —— 正文页顶部只显示
-    章标题，用它判定会误拒正确书目（2026-09-15 实测：同一本《宇智波：从扉间人柱力
-    开始》，章首能过、正文中段被误判为"不在白名单"）。
-
-    实测（2026-09-21）：书架页 OCR 稳定返回
-        '宇智波：从扉间人柱力开始' box=(138, 590, 310, 27)
+    多关键词时优先选择未读完的书目；若命中的白名单书目全部已读完，仍保留
+    白名单约束返回首个已读完条目并标记 ``finished=True``，由 ``dwell`` 改用
+    向后回翻维持阅读计费（2026-12-30 实测：已读完末页继续前翻每段仅计 3 分钟，
+    回翻则 5/5 分钟全额结算）。同关键词存在封面字与书名行时优先选带状态行的书名框。
     """
     if boxes is None:
         boxes = ocr_boxes()
     if not boxes:
-        return None, "OCR 未读到任何文本"
-    hit = find_any(boxes, _allowed_keywords)
-    if hit is not None:
-        text, box = hit
-        return box, f"书架书名 OCR {text!r}"
+        return None, "OCR 未读到任何文本", False
+    first_finished: tuple[tuple[int, int, int, int], str] | None = None
+    for keyword in _allowed_keywords:
+        compact_kw = keyword.replace(" ", "")
+        if not compact_kw:
+            continue
+        matches = [
+            (text, box)
+            for text, box in boxes
+            if compact_kw in text.replace(" ", "")
+        ]
+        if not matches:
+            continue
+        matches.sort(key=lambda item: 0 if _has_shelf_badge_below(boxes, item[1]) else 1)
+        text, box = matches[0]
+        finished = is_book_finished_on_shelf(boxes, box)
+        message = f"书架书名 OCR {text!r}"
+        if not finished:
+            return box, message, False
+        if first_finished is None:
+            first_finished = (box, message)
+    if first_finished is not None:
+        return first_finished[0], f"{first_finished[1]}（已读完整本）", True
     sample = " | ".join(t for t, _ in boxes[:8]) or "未识别到书名"
-    return None, f"书架未识别到白名单书目（允许：{'/'.join(_allowed_keywords)}）：{sample!r}"
+    return None, f"书架未识别到白名单书目（允许：{'/'.join(_allowed_keywords)}）：{sample!r}", False
+
+
+def locate_allowed_book_ui(
+    boxes: list[tuple[str, tuple[int, int, int, int]]] | None = None,
+) -> tuple[tuple[int, int, int, int] | None, str]:
+    """在书架上用 OCR 定位白名单书目，返回 (box 或 None, 说明)。"""
+    box, message, _finished = locate_allowed_book_entry(boxes)
+    return box, message
 
 
 def _verify_book_allowed(client=None) -> tuple[bool, str]:
@@ -665,8 +758,8 @@ def _verify_book_allowed(client=None) -> tuple[bool, str]:
     return True, message
 
 
-def click_target_book(max_attempts: int = 3) -> None:
-    """在书架上确认白名单书目并点击；点击后不再截图。
+def click_target_book(max_attempts: int = 3) -> bool:
+    """在书架上确认白名单书目并点击，返回该书是否标记为「已读完整本」。
 
     判定与点击用的是同一份 OCR 结果，所以 **不可能**点到白名单以外的书
     —— 选书本身就是守门。多次仍识别不到白名单书目时抛 `BookNotAllowed`，
@@ -675,7 +768,7 @@ def click_target_book(max_attempts: int = 3) -> None:
     last = ""
     for attempt in range(1, max_attempts + 1):
         dismiss_blocking_dialogs()
-        hit_box, message = locate_allowed_book_ui()
+        hit_box, message, finished = locate_allowed_book_entry()
         if hit_box is None:
             last = message
             log(f"第 {attempt}/{max_attempts} 次：{message}，回到书架后重试")
@@ -688,37 +781,87 @@ def click_target_book(max_attempts: int = 3) -> None:
                 time.sleep(2.0)
             continue
 
+        if finished:
+            res = rewind_finished_book_to_start(
+                hit_box,
+                _allowed_keywords,
+                ocr_boxes=ocr_boxes,
+                long_press=long_press,
+                tap_box=tap_box,
+                press_back=press_back,
+                wait_reader_page=wait_reader_page,
+                sleep=time.sleep,
+                log=log,
+            )
+            if res.status == RewindStatus.CAPTCHA_BLOCKED:
+                raise ReadingBlockedByCaptcha(res.reason)
+            if res.status == RewindStatus.REWINDED:
+                log(f"已将「已读完整本」书目重置回开头（{res.chapter_label}），改用正向阅读")
+                return False
+            log(f"已读完整本回跳开头未完成（{res.reason}），回退为向后回翻维持阅读结算")
+            try:
+                return_to_shelf()
+            except ReadingBlockedByCaptcha:
+                raise
+            except RuntimeError:
+                press_back()
+                time.sleep(1.5)
+            refreshed_box, refreshed_msg, _refreshed_finished = locate_allowed_book_entry()
+            if refreshed_box is None:
+                last = refreshed_msg
+                log(f"第 {attempt}/{max_attempts} 次：回退后未重新定位到白名单书目（{refreshed_msg}）")
+                continue
+            hit_box = refreshed_box
+            message = refreshed_msg
+
         tap_box(hit_box)
         log(f"已点击白名单书目（{message}）box={hit_box}")
+        if finished:
+            log("检测到「已读完整本」，本段改用向后回翻维持阅读时长结算")
         if wait_reader_page(8.0):
-            return
+            return finished
         # 未直接进正文：老版本「查看原文」备用入口（比例坐标，随分辨率换算）
         tap_frac(*VIEW_ORIGINAL)
         log("未直接进入正文页，已点「查看原文」备用入口")
         if wait_reader_page(8.0):
-            return
+            return finished
         log(f"第 {attempt}/{max_attempts} 次点击后仍未进入正文页")
         last = "点击后未进入正文页"
     raise BookNotAllowed(f"{last}（{max_attempts} 次尝试均失败）")
+
+
+_WIN_CAPTURE_WARNED = False
 
 
 def _win_capture():
     """懒加载 Windows 侧抓屏模块（``scripts/win_capture.py``）。
 
     正文页有 FLAG_SECURE，ADB 截不到图，只能走 Windows 侧抓模拟器窗口。
+    win_capture.py 自身对 Pillow 做惰性导入，因此这里必须同时校验 PIL.ImageGrab/ImageChops，
+    缺失 Pillow 时优雅降级为 None，避免调用 grab_emulator() 时直接抛 ModuleNotFoundError。
     """
+    global _WIN_CAPTURE_WARNED
     try:
+        from PIL import ImageChops, ImageGrab  # noqa: F401
         import win_capture  # 直接运行脚本时 scripts/ 已在 sys.path
         return win_capture
-    except ImportError:
+    except ImportError as exc:
+        if isinstance(exc, ModuleNotFoundError) and exc.name != "win_capture":
+            if not _WIN_CAPTURE_WARNED:
+                _WIN_CAPTURE_WARNED = True
+                log(f"Windows 侧抓屏不可用（不影响计时）：{exc}")
+            return None
         scripts_dir = str(Path(__file__).resolve().parent)
         if scripts_dir not in sys.path:
             sys.path.insert(0, scripts_dir)
         try:
+            from PIL import ImageChops, ImageGrab  # noqa: F401
             import win_capture
             return win_capture
-        except ImportError as exc:
-            log(f"Windows 侧抓屏不可用（不影响计时）：{exc}")
+        except ImportError as exc2:
+            if not _WIN_CAPTURE_WARNED:
+                _WIN_CAPTURE_WARNED = True
+                log(f"Windows 侧抓屏不可用（不影响计时）：{exc2}")
             return None
 
 
@@ -802,7 +945,12 @@ def enable_auto_read() -> bool:
     入口链（实机逐步确认）：点正文中部唤出工具栏 → 「设置」（第 3 个按钮）
     → 面板居中「自动阅读」→ 面板自动收起，底部出现「自动阅读中 · 设置」浮条。
     """
-    # ① 先探测：已经在滚就绝不再点（避免把开启态点成关闭态）
+    # ① 先探测：无 Windows 抓屏时无法核验菜单与滚动变化，跳过盲点直接主动翻页
+    if _win_capture() is None:
+        log("Windows 侧抓屏不可用，跳过盲点自动阅读，本段直接使用脚本主动翻页")
+        return False
+
+    # ② 已经在滚就绝不再点（避免把开启态点成关闭态）
     if probe_auto_scrolling() is True:
         log("✅ 正文已在自动滚动，「自动阅读」本来就是开着的 —— 跳过点击，避免反向关闭")
         return True
@@ -840,10 +988,28 @@ def recover_reader_page(attempt: int, max_attempts: int = 2) -> None:
     focus = reader_focus()
     focus_lines = [line.strip() for line in focus.splitlines()
                    if line.strip().startswith(("mCurrentFocus=", "mFocusedApp="))]
-    log("正文前台中断：" + " | ".join(focus_lines or ["未读到前台焦点"]))
+    focus_summary = " | ".join(focus_lines or ["未读到前台焦点"])
+    log("正文前台中断：" + focus_summary)
+    if "BookRewardFlutterActivity" in focus_summary and _adb_path and not capture_available():
+        log("检测到 BookRewardFlutterActivity 阻塞截屏，先返回退出浮层再核验页面")
+        press_back()
+        time.sleep(1.5)
+        if reader_is_foreground():
+            return
+        if not capture_available():
+            try:
+                return_to_capturable(max_backs=4)
+            except RuntimeError:
+                pass
+            if reader_is_foreground():
+                return
     for check in range(3):
         boxes = ocr_boxes()
-        record_page_evidence("阅读正文中断", boxes)
+        record_page_evidence(
+            "阅读正文中断",
+            boxes,
+            save_screenshot=not _LAST_OCR_CAPTURE_FAILED,
+        )
         if any(marker in text for text, _ in boxes for marker in CAPTCHA_MARKERS):
             raise ReadingBlockedByCaptcha("阅读中断后检测到验证码，停止翻页并等待人工")
         if reader_is_foreground():
@@ -867,7 +1033,7 @@ def recover_reader_page(attempt: int, max_attempts: int = 2) -> None:
 
 
 def dwell(minutes: int, segment: int, segments: int, autoread: bool = False,
-          recoveries: int = 3) -> None:
+          recoveries: int = 3, reverse_swipe: bool = False) -> None:
     """在正文页停留计时，并在掉出正文页时尝试自愈。
 
     2026-10-25 改：
@@ -879,6 +1045,8 @@ def dwell(minutes: int, segment: int, segments: int, autoread: bool = False,
     * 自动阅读确实开着时不再叠加上滑（两边同时动会互相打断），只有当自动阅读
       没开起来、或每 ``AUTOREAD_RECHECK_MINUTES`` 分钟复查发现停摆时，才回退
       为脚本主动翻页。
+    * 已读完整本书目在末页继续前翻会触发服务端每段 3 分钟上限，``reverse_swipe=True``
+      时改为向后回翻 ``(360, 350) -> (360, 1050)``。
     """
     used_recoveries = 0
     for minute in range(1, minutes + 1):
@@ -889,7 +1057,10 @@ def dwell(minutes: int, segment: int, segments: int, autoread: bool = False,
                     interrupted = True
                     break
                 if not autoread:
-                    swipe(360, 1050, 360, 350, 500)
+                    if reverse_swipe:
+                        swipe(360, 350, 360, 1050, 500)
+                    else:
+                        swipe(360, 1050, 360, 350, 500)
                 time.sleep(18)
                 if not reader_is_foreground():
                     interrupted = True
@@ -916,7 +1087,7 @@ def dwell(minutes: int, segment: int, segments: int, autoread: bool = False,
                 else:
                     log("翻页后仍未见滚动，回退为脚本主动翻页")
                     autoread = False
-        mode = "自动阅读" if autoread else "主动翻页"
+        mode = "自动阅读" if autoread else ("主动回翻" if reverse_swipe else "主动翻页")
         log(
             f"正文停留 第 {segment}/{segments} 段：{minute}/{minutes} 分钟"
             f"（本段剩 {minutes - minute} 分钟，{mode}）"
@@ -986,9 +1157,9 @@ def main() -> int:
             return_to_shelf()
             why = confirm_allowed_book_on_shelf()
             log(f"书源校验通过：{why}")
-            click_target_book()
+            book_finished = click_target_book()
             autoread = enable_auto_read()
-            dwell(dwell_minutes, index, len(plan), autoread=autoread)
+            dwell(dwell_minutes, index, len(plan), autoread=autoread, reverse_swipe=book_finished)
             return_to_capturable()
             log(f"第 {index}/{len(plan)} 段完成，已返回可截图页面")
     except KeyboardInterrupt:
@@ -1039,10 +1210,10 @@ def main() -> int:
                 "--task",
                 "ClaimOneReward",
                 "--timeout-minutes",
-                "10",
+                "4",
             ],
             cwd=str(ROOT),
-            timeout=12 * 60,
+            timeout=5 * 60,
             check=False,
         )
         if claim.returncode != 0:

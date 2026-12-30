@@ -6,19 +6,27 @@ GUI 串行执行每个任务时调用本脚本；也可以单独命令行使用�
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
 
 _ROOT = Path(__file__).resolve().parents[1]
+_FALLBACK_RECORD_DIR: Optional[Path] = None
+
+
+def _fallback_record_dir() -> Path:
+    return _FALLBACK_RECORD_DIR if _FALLBACK_RECORD_DIR is not None else (_ROOT / "runtime" / "records")
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
@@ -41,20 +49,27 @@ from qqreader.page.profiles import build_default_state_definitions
 from qqreader.page.recognizer import PageStateRecognizer
 from qqreader.recovery.policy import EscalationPolicy
 from qqreader.runner.recording import FileRunRecorder, RecordingConfig
+from qqreader.gui.task_catalog import default_timeout_minutes
 from qqreader.runner.exit_codes import (
     EXIT_BLOCKED_BY_CAPTCHA,
     EXIT_DEVICE_ERROR,
     EXIT_HANDOFF_UNSAFE,
     EXIT_SUCCESS,
+    EXIT_TIMEOUT,
     exit_code_for_outcome,
 )
 from qqreader.runner.handoff import HandoffVerdict, check_handoff
+from qqreader.reward.coins_check import (
+    DAILY_COINS_SUCCESS_THRESHOLD,
+    DailyCoinsVerdict,
+    check_daily_coins,
+)
 from qqreader.runner.retry import BackoffPolicy, RetryExhaustedError, run_with_retry
 from qqreader.runner.runner import RunnerConfig, TaskRunner
 from qqreader.runtime.clock import RealClock
 from qqreader.tasks.ad import AD_TASK_NAME, build_ad_definition
 from qqreader.tasks.game import GAME_TASK_NAME, build_game_definition
-from qqreader.tasks.reading_reward import claim_reading_rewards
+from qqreader.tasks.reading_reward import RewardCaptchaBlocked, claim_reading_rewards
 
 import logging
 
@@ -73,6 +88,8 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 SYSTEM_TASKS = ("LaunchQQReader", "SmokeTest")
 #: QQR-53：串行调度在两项任务之间调用，确认现场可交接后才启动下一项。
 HANDOFF_TASK = "HandoffCheck"
+#: 每日终局「今日已获赠币 > 150」实机确认任务。
+DAILY_COINS_CHECK_TASK = "DailyCoinsCheck"
 NEW_FLOW_TASKS = (GAME_TASK_NAME, AD_TASK_NAME)
 LEGACY_NOT_IMPLEMENTED = (
     "DailyReadingFlow",
@@ -84,7 +101,14 @@ TASK_NAMES = (
     NEW_FLOW_TASKS
     + SYSTEM_TASKS
     + LEGACY_NOT_IMPLEMENTED
-    + ("ClaimOneReward", "ClaimAudiobookReward", HANDOFF_TASK)
+    + (
+        "ClaimOneReward",
+        "ClaimAudiobookReward",
+        "SundayLotteryFlow",
+        "WeeklyReadingFlow",
+        HANDOFF_TASK,
+        DAILY_COINS_CHECK_TASK,
+    )
 )
 
 LEGACY_ENTRY = {
@@ -103,6 +127,61 @@ LEGACY_TIMING_NODE = {
 # 析构挂死而不退出（实测 4000 后挂 25 分钟）。检测到最终 JSON 后最多再
 # 给这个宽限期，超时按 JSON 结果返回。
 LEGACY_FINAL_EXIT_GRACE_SECONDS = 30.0
+#: 当前任务独立超时（秒），由 ``_main`` 通过上下文传递，不改变旧 helper 位置参数签名。
+_ACTIVE_TIMEOUT_SECONDS: Optional[float] = None
+
+
+@contextmanager
+def _task_timeout_scope(timeout_seconds: Optional[float]):
+    global _ACTIVE_TIMEOUT_SECONDS
+    previous = _ACTIVE_TIMEOUT_SECONDS
+    _ACTIVE_TIMEOUT_SECONDS = timeout_seconds
+    try:
+        yield
+    finally:
+        _ACTIVE_TIMEOUT_SECONDS = previous
+
+
+def _kill_process_tree(process: subprocess.Popen) -> None:
+    """只终止指定子进程及其派生进程树，禁止按映像名通杀。"""
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                capture_output=True,
+                check=False,
+                timeout=15,
+                creationflags=_NO_WINDOW,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"[timeout] taskkill 终止进程树失败: {exc}", flush=True)
+    else:
+        try:
+            process.terminate()
+            process.wait(timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            try:
+                process.kill()
+            except OSError:
+                pass
+    try:
+        process.wait(timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
+def _resolve_timeout_minutes(args: argparse.Namespace, config: Any) -> float:
+    """解析生效超时（分钟）：命令行显式参数 > 配置文件 tasks.<task> > 任务目录默认值。"""
+    explicit = getattr(args, "timeout_minutes", None)
+    if explicit is not None:
+        return float(explicit)
+    tasks = getattr(config, "tasks", None)
+    if isinstance(tasks, dict):
+        task_cfg = tasks.get(args.task)
+        seconds = getattr(task_cfg, "timeout_seconds", None)
+        if seconds is not None and float(seconds) > 0:
+            return float(seconds) / 60.0
+    return default_timeout_minutes(args.task, default=30.0)
 
 #: 听书：GUI 选的封面在运行期间复制到 ``<resource>/image/`` 下这个文件名；
 #: Maa 的 TemplateMatch 模板路径相对 image 目录，运行结束后删除。
@@ -110,6 +189,7 @@ AUDIOBOOK_COVER_TEMPLATE = "gui_audiobook_cover.png"
 AUDIOBOOK_COVER_NODE = "AudiobookFindCover"
 AUDIOBOOK_COVER_THRESHOLD = 0.8
 AUDIOBOOK_FIRST_BOOK_NODE = "AudiobookOpenFirstShelfBook"
+AUDIOBOOK_SCROLL_SHELF_NODE = "AudiobookScrollShelf"
 
 
 @dataclass(frozen=True)
@@ -845,6 +925,75 @@ def _apply_external_popup_overrides(data: Dict[str, Any]) -> None:
                 node["next"].insert(0, EXTERNAL_POPUP_DISMISS_NODE)
 
 
+def _apply_audiobook_runtime_overrides(data: Dict[str, Any]) -> None:
+    """注入听书运行时修复：幂等媒体暂停、书架跨屏滚动找书、安全兜底选书。"""
+    pause = data.get("AudiobookPauseAfterTrial")
+    if isinstance(pause, dict):
+        nexts = list(pause.get("next") or ["AudiobookExitReaderPage"])
+        data["AudiobookPauseAfterTrial"] = {
+            "action": "ClickKey",
+            "key": 127,
+            "post_delay": 800,
+            "focus": "听书已暂停",
+            "next": nexts,
+        }
+
+    find = data.get("AudiobookFindBook")
+    if isinstance(find, dict):
+        # 避开底部导航栏遮挡半个封面区 (y >= 1190)，防止误点被裁切的行首书名/底部 tab
+        find.setdefault("roi", [0, 120, 720, 1070])
+        scroll_next: list[str] = ["AudiobookFindBook", AUDIOBOOK_SCROLL_SHELF_NODE]
+        if AUDIOBOOK_FIRST_BOOK_NODE in data:
+            scroll_next.append(AUDIOBOOK_FIRST_BOOK_NODE)
+        if "AudiobookBackUntilShelf" in data:
+            scroll_next.append("AudiobookBackUntilShelf")
+        data[AUDIOBOOK_SCROLL_SHELF_NODE] = {
+            "recognition": "OCR",
+            "expected": r"^书架.*$|\d+章/\d+章|未读",
+            "roi": [0, 0, 720, 1190],
+            "action": "Swipe",
+            "begin": [360, 960],
+            "end": [360, 420],
+            "duration": 500,
+            "post_delay": 1500,
+            "max_hit": 3,
+            "focus": "当前屏未找到目标听书书名，下滑书架继续查找",
+            "next": scroll_next,
+        }
+        for name in (
+            "DailyAudiobookFlow",
+            "EnsureShelfTapShelfTabAudio",
+            "AudiobookBackUntilShelf",
+            "AudiobookLeaveRewardPage",
+        ):
+            entry_node = data.get(name)
+            if not isinstance(entry_node, dict) or not isinstance(entry_node.get("next"), list):
+                continue
+            nexts = entry_node["next"]
+            if "AudiobookFindBook" not in nexts:
+                continue
+            if AUDIOBOOK_FIRST_BOOK_NODE in nexts:
+                _insert_before(nexts, AUDIOBOOK_SCROLL_SHELF_NODE, AUDIOBOOK_FIRST_BOOK_NODE)
+            elif AUDIOBOOK_SCROLL_SHELF_NODE not in nexts:
+                nexts.insert(nexts.index("AudiobookFindBook") + 1, AUDIOBOOK_SCROLL_SHELF_NODE)
+
+    first_book = data.get(AUDIOBOOK_FIRST_BOOK_NODE)
+    if isinstance(first_book, dict):
+        # 替换过时固定坐标 [290, 180]（当前 UI 会误点顶部本周阅读领390赠币横幅进入福利页），
+        # 改为在书籍主区域内匹配真实书籍章节进度并在封面中心上方 150px 点击。
+        first_book.pop("target", None)
+        first_book.update({
+            "recognition": "OCR",
+            "expected": r"\d+章/\d+章|未读",
+            "roi": [0, 420, 720, 770],
+            "order_by": "Vertical",
+            "index": 0,
+            "action": "Click",
+            "target_offset": [0, -150, 0, 0],
+            "post_delay": 2500,
+        })
+
+
 def _apply_audiobook_book_overrides(
     data: Dict[str, Any], selection: BookSelection, *, with_cover: bool
 ) -> None:
@@ -904,8 +1053,10 @@ def _patch_legacy_pipeline(
         data = json.loads(original.decode("utf-8"))
         if task == "DailyLevelAdFlow":
             _apply_level_ad_runtime_overrides(data)
-        if task == "DailyAudiobookFlow" and selection is not None:
-            _apply_audiobook_book_overrides(data, selection, with_cover=with_cover)
+        if task == "DailyAudiobookFlow":
+            _apply_audiobook_runtime_overrides(data)
+            if selection is not None:
+                _apply_audiobook_book_overrides(data, selection, with_cover=with_cover)
         if task == "DailyExternalAppFlow":
             _apply_external_popup_overrides(data)
         if node and minutes and node in data:
@@ -925,6 +1076,8 @@ def _run_legacy_task(
     config: Any,
     minutes: Optional[float],
     selection: Optional[BookSelection] = None,
+    *,
+    timeout_seconds: Optional[float] = None,
 ) -> int:
     # GUI 用 taskkill 整树强停，Python finally 不会执行。覆盖只写本次私有
     # bundle，源 pipeline、OCR 模型和听书封面无需依赖退出清理来恢复。
@@ -937,7 +1090,14 @@ def _run_legacy_task(
                 raise OSError("临时资源目录不在本次运行目录内")
             resource_dir = run_path / "resource"
             shutil.copytree(Path(config.machine.maa_resource_dir), resource_dir)
-            return _run_legacy_task_in_resource(task, config, minutes, selection, resource_dir)
+            return _run_legacy_task_in_resource(
+                task,
+                config,
+                minutes,
+                selection,
+                resource_dir,
+                timeout_seconds=timeout_seconds,
+            )
     except OSError as exc:
         print(f"[legacy] 准备或清理本次运行资源失败: {exc}", flush=True)
         return 3
@@ -949,6 +1109,8 @@ def _run_legacy_task_in_resource(
     minutes: Optional[float],
     selection: Optional[BookSelection],
     resource_dir: Path,
+    *,
+    timeout_seconds: Optional[float] = None,
 ) -> int:
     repo_root = Path(__file__).resolve().parents[1]
     runner = _find_legacy_runner(repo_root)
@@ -1007,7 +1169,12 @@ def _run_legacy_task_in_resource(
         str(config.machine.log_dir),
     ]
     print("[legacy] 调用旧 QQ 阅读流程: " + " ".join(command), flush=True)
+    effective_timeout = (
+        timeout_seconds if timeout_seconds is not None else _ACTIVE_TIMEOUT_SECONDS
+    )
     final_result: Optional[Dict[str, Any]] = None
+    timed_out = threading.Event()
+    watchdog: Optional[threading.Timer] = None
     try:
         process = subprocess.Popen(
             command,
@@ -1018,6 +1185,18 @@ def _run_legacy_task_in_resource(
             errors="replace",
             creationflags=_NO_WINDOW,
         )
+        if effective_timeout is not None and effective_timeout > 0:
+            def _on_legacy_timeout() -> None:
+                timed_out.set()
+                print(
+                    f"[legacy] 旧流程达到独立超时（{effective_timeout / 60.0:g} 分钟），主动终止进程树",
+                    flush=True,
+                )
+                _kill_process_tree(process)
+
+            watchdog = threading.Timer(effective_timeout, _on_legacy_timeout)
+            watchdog.daemon = True
+            watchdog.start()
         if process.stdout is not None:
             for line in process.stdout:
                 print(line.rstrip(), flush=True)
@@ -1028,6 +1207,12 @@ def _run_legacy_task_in_resource(
                 if parsed is not None:
                     final_result = parsed
                     break
+        if timed_out.is_set() and final_result is None:
+            print(
+                f"[outcome] TIMEOUT\n[reason] {task} 达到独立超时（{effective_timeout / 60.0:g} 分钟），已终止旧流程子进程",
+                flush=True,
+            )
+            return EXIT_TIMEOUT
         if final_result is None:
             return process.wait()
         try:
@@ -1065,6 +1250,8 @@ def _run_legacy_task_in_resource(
         print(f"[legacy] 启动旧流程失败: {exc}", flush=True)
         return 3
     finally:
+        if watchdog is not None:
+            watchdog.cancel()
         if original is not None:
             pipeline_path = resource_dir / "pipeline" / "qq_reader_trial.json"
             try:
@@ -1113,7 +1300,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--task", required=True, choices=TASK_NAMES)
     parser.add_argument("--duration-minutes", type=float, default=None)
     parser.add_argument("--minutes", type=float, default=None)
-    parser.add_argument("--timeout-minutes", type=float, default=30.0)
+    parser.add_argument(
+        "--timeout-minutes",
+        type=float,
+        default=None,
+        help="任务独立超时（分钟）；省略时优先取配置 tasks.<task>.timeout_seconds 或任务目录默认值",
+    )
     parser.add_argument("--max-steps", type=int, default=2000)
     parser.add_argument(
         "--max-retries",
@@ -1124,6 +1316,13 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--next-task", default="", help="HandoffCheck：下一项任务名，仅用于记录")
     parser.add_argument("--handoff-report", default="", help="HandoffCheck：结果 JSON 输出路径")
+    parser.add_argument("--coins-report", default="", help="DailyCoinsCheck：结果 JSON 输出路径")
+    parser.add_argument(
+        "--coins-threshold",
+        type=int,
+        default=DAILY_COINS_SUCCESS_THRESHOLD,
+        help="DailyCoinsCheck：今日已获赠币严格高于该值即判成功（默认 150）",
+    )
     parser.add_argument(
         "--book-title", default="",
         help="阅读/听书：书架上的书名关键词（阅读可用 / 分隔多个）",
@@ -1133,6 +1332,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-first-book-fallback", action="store_true",
         help="听书：找不到指定书时不打开书架第一本",
     )
+    parser.add_argument(
+        "--max-daily-minutes", type=float, default=None,
+        help="WeeklyReadingFlow：单日补读分钟上限",
+    )
+    parser.add_argument(
+        "--force", action="store_true",
+        help="SundayLotteryFlow/WeeklyReadingFlow：忽略日期门禁或已完成凭据强制执行",
+    )
     return parser
 
 
@@ -1140,7 +1347,7 @@ def _build_runtime(client: Any, *, verbose: bool):
     keys = DEFAULT_FEATURE_KEYS
     catalog = FeatureCatalog.from_feature_keys(
         keys,
-        rois={"game_ocr_online_play": (0, 800, 720, 1280)},
+        rois={"game_ocr_online_play": (0, 800, 720, 480)},
     )
     runtime_config = getattr(client, "config", None)
     foreground_probe = None
@@ -1232,7 +1439,11 @@ def run_device_preflight(client, config, policy, *, adb_probe=run_adb, log=None)
 
 
 def _run_reading_task(
-    config_path: str, minutes: Optional[float], book_title: str = ""
+    config_path: str,
+    minutes: Optional[float],
+    book_title: str = "",
+    *,
+    timeout_seconds: Optional[float] = None,
 ) -> int:
     """正文页禁止截图，使用按 Activity 计时的自动阅读流程。"""
     duration = math.ceil(float(minutes)) if minutes is not None else 35
@@ -1248,8 +1459,22 @@ def _run_reading_task(
     ]
     if book_title:
         command.extend(("--book", book_title))
+    effective_timeout = (
+        timeout_seconds if timeout_seconds is not None else _ACTIVE_TIMEOUT_SECONDS
+    )
     print(f"[reading] 正文保护页按 Activity 看护 {duration} 分钟", flush=True)
-    return subprocess.run(command, cwd=str(_ROOT), check=False, creationflags=_NO_WINDOW).returncode
+    proc = subprocess.Popen(command, cwd=str(_ROOT), creationflags=_NO_WINDOW)
+    try:
+        if effective_timeout is not None and effective_timeout > 0:
+            return proc.wait(timeout=effective_timeout)
+        return proc.wait()
+    except subprocess.TimeoutExpired:
+        _kill_process_tree(proc)
+        print(
+            f"[outcome] TIMEOUT\n[reason] 自动阅读任务达到独立超时（{effective_timeout / 60.0:g} 分钟），已停止阅读子进程",
+            flush=True,
+        )
+        return EXIT_TIMEOUT
 
 
 _HANDOFF_EXIT_CODES = {
@@ -1315,29 +1540,170 @@ def _run_handoff_check(args: argparse.Namespace, policy: BackoffPolicy, config: 
     return _HANDOFF_EXIT_CODES[result.verdict]
 
 
+def _prepare_audiobook_shelf(config: Any, policy: BackoffPolicy) -> None:
+    """听书开播前确认起点无验证码/遮罩弹窗并尽量归位到书架。"""
+    machine = getattr(config, "machine", None)
+    if machine is None or not getattr(machine, "maa_runtime_dir", None):
+        return
+    client = build_maa_client(config)
+    try:
+        run_with_retry(client.connect, policy, log=_retry_log)
+        screenshot_dir = getattr(machine, "screenshot_dir", None)
+        evidence_dir = Path(screenshot_dir) / "handoff" if screenshot_dir else None
+        result = check_handoff(
+            client,
+            package=machine.package_name,
+            evidence_dir=evidence_dir,
+        )
+        print(
+            f"[audiobook-precheck] verdict={result.verdict.value} "
+            f"frame={result.frame.value} reason={result.reason}",
+            flush=True,
+        )
+        if result.verdict is HandoffVerdict.CAPTCHA:
+            raise RewardCaptchaBlocked(result.reason)
+    except RewardCaptchaBlocked:
+        raise
+    except Exception as exc:  # noqa: BLE001 - 预检异常不阻断旧流程 ADB 恢复
+        print(f"[audiobook-precheck] WARN 起点预检异常，继续由旧流程接管: {exc}", flush=True)
+    finally:
+        try:
+            client.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _record_audiobook_success(config: Any, minutes: float) -> None:
+    """听书奖励确认后落盘 DailyAudiobookFlow 同日完成凭据。"""
+    machine = getattr(config, "machine", None)
+    record_dir = getattr(machine, "record_dir", None) if machine is not None else None
+    if record_dir is None:
+        return
+    screenshot_dir = getattr(machine, "screenshot_dir", None)
+    after_shot: Optional[Path] = None
+    if screenshot_dir:
+        shots = sorted(
+            Path(screenshot_dir).glob("audiobook_reward_*_after.png"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if shots:
+            after_shot = shots[0]
+    from qqreader.daily_plan import write_success
+    write_success(
+        record_dir,
+        "DailyAudiobookFlow",
+        {
+            "minutes": float(minutes),
+            "reward_completed": True,
+            "screenshot": str(after_shot) if after_shot is not None else "",
+        },
+    )
+
+
+def _run_daily_coins_check(args: argparse.Namespace, policy: BackoffPolicy, config: Any) -> int:
+    """每日串行终局确认：回到福利页读取今日已获赠币，高于阈值即返回 0。"""
+    threshold = int(getattr(args, "coins_threshold", DAILY_COINS_SUCCESS_THRESHOLD))
+    print(f"[coins] 终局确认今日已获赠币（阈值 > {threshold}）", flush=True)
+    client = build_maa_client(config)
+    try:
+        run_with_retry(client.connect, policy, log=_retry_log)
+        result = check_daily_coins(
+            client,
+            package=config.machine.package_name,
+            threshold=threshold,
+            evidence_dir=Path(config.machine.screenshot_dir) / "daily_coins",
+        )
+    except Exception as exc:  # noqa: BLE001
+        reason = f"终局赠币校验异常 {type(exc).__name__}: {exc}"
+        print(f"[coins] verdict=UNREADABLE reason={reason}", flush=True)
+        _write_handoff_report(
+            args.coins_report,
+            {
+                "verdict": DailyCoinsVerdict.UNREADABLE.value,
+                "coins": None,
+                "threshold": threshold,
+                "passed": False,
+                "reason": reason,
+                "evidence": None,
+            },
+        )
+        return EXIT_DEVICE_ERROR
+    finally:
+        client.close()
+    report = {
+        "verdict": result.verdict.value,
+        "coins": result.coins,
+        "threshold": result.threshold,
+        "passed": result.passed,
+        "reason": result.reason,
+        "evidence": str(result.evidence) if result.evidence else None,
+        "last_ocr": list(result.last_ocr[:40]),
+    }
+    print(
+        f"[coins] verdict={result.verdict.value} coins={result.coins} "
+        f"threshold={result.threshold} passed={result.passed} reason={result.reason}",
+        flush=True,
+    )
+    if result.evidence:
+        print(f"[evidence] {result.evidence}", flush=True)
+    _write_handoff_report(args.coins_report, report)
+    if result.passed:
+        return EXIT_SUCCESS
+    if result.verdict is DailyCoinsVerdict.CAPTCHA:
+        return EXIT_BLOCKED_BY_CAPTCHA
+    return 1
+
+
 def _main(args: argparse.Namespace, policy: BackoffPolicy, config: Any) -> int:
     if args.task == HANDOFF_TASK:
         return _run_handoff_check(args, policy, config)
-    reading_minutes = args.minutes if args.minutes is not None else args.duration_minutes
-    if args.task == "DailyReadingFlow" and float(reading_minutes if reading_minutes is not None else 35) >= 35:
+    if args.task == DAILY_COINS_CHECK_TASK:
+        return _run_daily_coins_check(args, policy, config)
+    timeout_minutes = _resolve_timeout_minutes(args, config)
+    if timeout_minutes <= 0:
+        print("[配置错误] --timeout-minutes 必须 > 0", file=sys.stderr)
+        return 2
+    arg_minutes = getattr(args, "minutes", None)
+    arg_duration_minutes = getattr(args, "duration_minutes", None)
+    reading_minutes = arg_minutes if arg_minutes is not None else arg_duration_minutes
+    machine = getattr(config, "machine", None)
+    config_record_dir = getattr(machine, "record_dir", None)
+    if (
+        args.task == "DailyReadingFlow"
+        and config_record_dir is not None
+        and float(reading_minutes if reading_minutes is not None else 35) >= 35
+    ):
         from qqreader.daily_plan import completed_today
-        done = completed_today((config.machine.record_dir, _ROOT / "runtime" / "records"))
+        done = completed_today((config_record_dir, _fallback_record_dir()))
         if args.task in done:
             print(f"[outcome] SUCCESS\n[reason] 今日阅读已有完整成功证据: {done[args.task]}", flush=True)
             return EXIT_SUCCESS
-    if args.task == "DailyAdFlow":
+    if (
+        args.task == "DailyAudiobookFlow"
+        and config_record_dir is not None
+        and float(reading_minutes if reading_minutes is not None else 35) >= 30
+    ):
         from qqreader.daily_plan import completed_today
-        done = completed_today((config.machine.record_dir, _ROOT / "runtime" / "records"))
+        done = completed_today((config_record_dir, _fallback_record_dir()))
         if args.task in done:
-            print(f"[outcome] SUCCESS\n[reason] 今日广告已有完成证据: {done[args.task]}", flush=True)
+            print(f"[outcome] SUCCESS\n[reason] 今日听书已有完整成功证据: {done[args.task]}", flush=True)
             return EXIT_SUCCESS
+    if args.task == "DailyAdFlow":
+        if config_record_dir is not None:
+            from qqreader.daily_plan import completed_today
+            done = completed_today((config_record_dir, _fallback_record_dir()))
+            if args.task in done:
+                print(f"[outcome] SUCCESS\n[reason] 今日广告已有完成证据: {done[args.task]}", flush=True)
+                return EXIT_SUCCESS
         # Use the same real-device verified ad/captcha path from GUI and cron.
         command = [sys.executable, "-u", str(_ROOT / "scripts" / "mvp_daily.py"),
                    "--config", str(args.config), "--skip-reading", "--skip-claim",
-                   "--skip-audiobook", "--skip-game", "--ads-full"]
+                   "--skip-audiobook", "--skip-game", "--ads-full",
+                   "--ad-timeout-minutes", f"{timeout_minutes:g}"]
         proc = subprocess.Popen(command, cwd=str(_ROOT), creationflags=_NO_WINDOW)
         try:
-            return proc.wait(timeout=float(args.timeout_minutes) * 60)
+            return proc.wait(timeout=timeout_minutes * 60.0)
         except subprocess.TimeoutExpired:
             if os.name == "nt":
                 subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"],
@@ -1345,11 +1711,146 @@ def _main(args: argparse.Namespace, policy: BackoffPolicy, config: Any) -> int:
                                creationflags=_NO_WINDOW)
             else:
                 proc.kill()
-            print("[outcome] TIMEOUT\n[reason] 广告任务达到独立超时, 已停止本任务进程", flush=True)
+            print(
+                f"[outcome] TIMEOUT\n[reason] 广告任务达到独立超时（{timeout_minutes:g} 分钟），已停止本任务进程",
+                flush=True,
+            )
             return EXIT_TIMEOUT
     if args.task == "ClaimAudiobookReward":
         from scripts.daily_all import claim_audiobook_reward
-        return 0 if claim_audiobook_reward(args.config) else 2
+        ok = claim_audiobook_reward(args.config)
+        if ok:
+            _record_audiobook_success(config, 30.0)
+        return 0 if ok else 2
+    if args.task == "SundayLotteryFlow":
+        from qqreader.daily_plan import weekly_completed, write_success, write_weekly_success
+        from qqreader.tasks.sunday_lottery import is_sunday_business_day, run_sunday_lottery
+
+        force_run = bool(getattr(args, "force", False))
+        if not force_run and not is_sunday_business_day():
+            print("[outcome] SKIPPED", flush=True)
+            print("[reason] 非周日业务日，跳过周日固定转盘抽奖", flush=True)
+            return EXIT_SUCCESS
+        if not force_run and config_record_dir is not None:
+            wk_done = weekly_completed(
+                (config_record_dir, _fallback_record_dir()), "SundayLotteryFlow"
+            )
+            if wk_done is not None:
+                print(f"[outcome] SUCCESS\n[reason] 本周固定转盘抽奖已有完成凭据: {wk_done}", flush=True)
+                return EXIT_SUCCESS
+        client = build_maa_client(config)
+        try:
+            ready, detail = run_device_preflight(client, config, policy)
+            print("[preflight] " + detail, flush=True)
+            if not ready:
+                return EXIT_DEVICE_ERROR
+            result = run_sunday_lottery(
+                client,
+                Path(config.machine.screenshot_dir),
+                package=config.machine.package_name,
+                force_any_day=force_run,
+            )
+            print("[result] " + result.reason, flush=True)
+            print("[outcome] " + ("SUCCESS" if result.succeeded else "FAILED"), flush=True)
+            for item in result.items:
+                print(f"  [{item.key}] {item.status} {item.reason}", flush=True)
+            if result.all_complete and config_record_dir is not None:
+                evidence = {
+                    "screenshot": str(result.screenshot or ""),
+                    "items": [
+                        {
+                            "key": item.key,
+                            "status": item.status,
+                            "spins_done": item.spins_done,
+                            "spins_target": item.spins_target,
+                            "screenshot": str(item.screenshot or ""),
+                        }
+                        for item in result.items
+                    ],
+                }
+                write_weekly_success(config_record_dir, "SundayLotteryFlow", evidence)
+                write_success(config_record_dir, "SundayLotteryFlow", evidence)
+            return EXIT_SUCCESS if result.succeeded else 2
+        finally:
+            client.close()
+    if args.task == "WeeklyReadingFlow":
+        from qqreader.daily_plan import (
+            completed_today,
+            weekly_completed,
+            write_success,
+            write_weekly_success,
+        )
+        from qqreader.tasks.weekly_reading import run_weekly_reading
+
+        force_run = bool(getattr(args, "force", False))
+        explicit_cap = arg_minutes if arg_minutes is not None else arg_duration_minutes
+        max_daily_cfg = getattr(args, "max_daily_minutes", None)
+        max_daily = float(max_daily_cfg) if max_daily_cfg is not None else 75.0
+        if explicit_cap is None and not force_run and config_record_dir is not None:
+            record_dirs = (config_record_dir, _fallback_record_dir())
+            wk_done = weekly_completed(record_dirs, "WeeklyReadingFlow")
+            if wk_done is not None:
+                print(f"[outcome] SUCCESS\n[reason] 本周600分钟阅读奖励已有完成凭据: {wk_done}", flush=True)
+                return EXIT_SUCCESS
+            done = completed_today(record_dirs)
+            if "WeeklyReadingFlow" in done:
+                print(f"[outcome] SUCCESS\n[reason] 今日每周阅读补读已有成功证据: {done['WeeklyReadingFlow']}", flush=True)
+                return EXIT_SUCCESS
+        selection = BookSelection.from_args(args)
+        probe_client = build_maa_client(config)
+        try:
+            ready, detail = run_device_preflight(probe_client, config, policy)
+            print("[preflight] " + detail, flush=True)
+            if not ready:
+                return EXIT_DEVICE_ERROR
+
+            def _weekly_read_runner(planned_minutes: int) -> int:
+                read_timeout = min(timeout_minutes * 60.0, (planned_minutes + 12.0) * 60.0)
+                return _run_reading_task(
+                    args.config,
+                    float(planned_minutes),
+                    selection.title,
+                    timeout_seconds=read_timeout,
+                )
+
+            result = run_weekly_reading(
+                lambda: build_maa_client(config),
+                Path(config.machine.screenshot_dir),
+                _weekly_read_runner,
+                package=config.machine.package_name,
+                max_daily_minutes=max_daily,
+                explicit_cap_minutes=float(explicit_cap) if explicit_cap is not None else None,
+                initial_client=probe_client,
+            )
+        finally:
+            probe_client.close()
+        print("[result] " + result.reason, flush=True)
+        print("[outcome] " + ("SUCCESS" if result.succeeded else "FAILED"), flush=True)
+        if result.before_screenshot:
+            print("[evidence-before] " + str(result.before_screenshot), flush=True)
+        if result.after_screenshot:
+            print("[evidence-after] " + str(result.after_screenshot), flush=True)
+        if config_record_dir is not None and result.succeeded:
+            evidence = {
+                "verified": True,
+                "status": result.status,
+                "planned_minutes": result.planned_minutes,
+                "before_remaining": result.before_remaining,
+                "after_remaining": result.after_remaining,
+                "weekly_claimed": result.weekly_claimed,
+                "screenshot": str(result.after_screenshot or result.before_screenshot or ""),
+            }
+            if result.weekly_claimed:
+                write_weekly_success(config_record_dir, "WeeklyReadingFlow", evidence)
+                write_success(config_record_dir, "WeeklyReadingFlow", evidence)
+            elif (
+                result.status in ("PROGRESSED", "PACING_COVERED")
+                and not result.truncated_by_explicit_cap
+            ):
+                write_success(config_record_dir, "WeeklyReadingFlow", evidence)
+            elif result.truncated_by_explicit_cap:
+                print("[weekly-reading] 短时试跑模式（显式 --minutes 截断），不写入当日去重凭据", flush=True)
+        return EXIT_SUCCESS if result.succeeded else (result.exit_code or 2)
     if args.task == "DailyExternalAppFlow":
         from qqreader.tasks.external_app import run_external_apps
         client = build_maa_client(config)
@@ -1358,16 +1859,22 @@ def _main(args: argparse.Namespace, policy: BackoffPolicy, config: Any) -> int:
             print("[preflight] " + detail, flush=True)
             if not ready:
                 return EXIT_DEVICE_ERROR
-            succeeded, reason, results = run_external_apps(
-                client, config.machine, timeout_seconds=args.timeout_minutes * 60)
+            try:
+                succeeded, reason, results = run_external_apps(
+                    client, config.machine, timeout_seconds=timeout_minutes * 60.0)
+                outcome = "SUCCESS" if succeeded else "FAILED"
+                code = 0 if succeeded else 2
+            except TimeoutError as exc:
+                succeeded, reason, results = False, str(exc), []
+                outcome, code = "TIMEOUT", EXIT_TIMEOUT
             record = Path(config.machine.record_dir) / ("DailyExternalAppFlow_" + time.strftime("%Y%m%d_%H%M%S") + ".json")
             record.parent.mkdir(parents=True, exist_ok=True)
-            record.write_text(json.dumps({"task": args.task, "outcome": "SUCCESS" if succeeded else "FAILED",
+            record.write_text(json.dumps({"task": args.task, "outcome": outcome,
                                           "reason": reason, "apps": results}, ensure_ascii=False, indent=2), encoding="utf-8")
-            print("[outcome] " + ("SUCCESS" if succeeded else "FAILED"), flush=True)
+            print("[outcome] " + outcome, flush=True)
             print("[reason] " + reason, flush=True)
             print("[record] " + str(record), flush=True)
-            return 0 if succeeded else 2
+            return code
         finally:
             client.close()
     if args.task == "DailyLevelAdFlow":
@@ -1388,12 +1895,17 @@ def _main(args: argparse.Namespace, policy: BackoffPolicy, config: Any) -> int:
                         client, observer, device, recognizer,
                         package=config.machine.package_name,
                         screenshot_dir=Path(config.machine.screenshot_dir),
-                        timeout_seconds=args.timeout_minutes * 60,
+                        timeout_seconds=timeout_minutes * 60.0,
                         captcha_guard=_captcha_guard_from_config(config),
                         record_dir=config.machine.record_dir,
                         failure=failure,
                     )
-                    code, outcome = (0, "SUCCESS") if succeeded else (2, "FAILED")
+                    if succeeded:
+                        code, outcome = 0, "SUCCESS"
+                    elif failure.get("code") == "LEVEL_TIMEOUT":
+                        code, outcome = EXIT_TIMEOUT, "TIMEOUT"
+                    else:
+                        code, outcome = 2, "FAILED"
                 except RewardCaptchaBlocked as exc:
                     code, outcome, reason = EXIT_BLOCKED_BY_CAPTCHA, "BLOCKED_BY_CAPTCHA", str(exc)
                     failure["code"] = "BLOCKED_BY_CAPTCHA"
@@ -1412,24 +1924,43 @@ def _main(args: argparse.Namespace, policy: BackoffPolicy, config: Any) -> int:
         finally:
             client.close()
     if args.task in LEGACY_NOT_IMPLEMENTED:
-        minutes = args.minutes if args.minutes is not None else args.duration_minutes
+        minutes = arg_minutes if arg_minutes is not None else arg_duration_minutes
         selection = BookSelection.from_args(args)
-        if args.task == "DailyReadingFlow":
-            if selection.title:
-                code = _run_reading_task(args.config, minutes, selection.title)
+        elapsed = 0.0
+        with _task_timeout_scope(timeout_minutes * 60.0):
+            if args.task == "DailyReadingFlow":
+                if selection.title:
+                    code = _run_reading_task(args.config, minutes, selection.title)
+                else:
+                    code = _run_reading_task(args.config, minutes)
+            elif args.task == "DailyAudiobookFlow":
+                _prepare_audiobook_shelf(config, policy)
+                started_at = time.monotonic()
+                code = _run_legacy_task(args.task, config, minutes, selection)
+                elapsed = time.monotonic() - started_at
             else:
-                code = _run_reading_task(args.config, minutes)
-        elif args.task == "DailyAudiobookFlow":
-            code = _run_legacy_task(args.task, config, minutes, selection)
-        else:
-            code = _run_legacy_task(args.task, config, minutes)
-        if code != 0:
-            return code
+                code = _run_legacy_task(args.task, config, minutes)
         if args.task == "DailyAudiobookFlow":
+            req_minutes = float(minutes if minutes is not None else 35)
+            if code != 0:
+                if code != EXIT_TIMEOUT and req_minutes >= 30 and elapsed >= 25 * 60:
+                    print(
+                        f"[post-task] 听书子流程退出码 {code}（已运行 {elapsed / 60:.1f} 分钟），"
+                        "尝试停播并核对福利页奖励",
+                        flush=True,
+                    )
+                else:
+                    return code
             from scripts.daily_all import claim_audiobook_reward
 
             print("[post-task] 听书完成，关闭悬浮框并领取听书奖励", flush=True)
-            return 0 if claim_audiobook_reward(args.config) else 2
+            if not claim_audiobook_reward(args.config):
+                return 2
+            if req_minutes >= 30:
+                _record_audiobook_success(config, req_minutes)
+            return 0
+        if code != 0:
+            return code
         if args.task == "DailyReadingFlow":
             client = build_maa_client(config)
             try:
@@ -1461,12 +1992,9 @@ def _main(args: argparse.Namespace, policy: BackoffPolicy, config: Any) -> int:
                 client.close()
         return 0
 
-    if args.timeout_minutes <= 0:
-        print("[配置错误] --timeout-minutes 必须 > 0", file=sys.stderr)
-        return 2
-    game_duration = args.duration_minutes
+    game_duration = arg_duration_minutes
     if game_duration is None:
-        game_duration = args.minutes
+        game_duration = arg_minutes
     if args.task == GAME_TASK_NAME:
         if game_duration is None:
             game_duration = 22.0
@@ -1530,7 +2058,7 @@ def _main(args: argparse.Namespace, policy: BackoffPolicy, config: Any) -> int:
                 device,
                 recovery,
                 recognizer,
-                timeout_seconds=args.timeout_minutes * 60.0,
+                timeout_seconds=timeout_minutes * 60.0,
                 game_duration_seconds=float(game_duration) * 60.0,
                 captcha_guard=captcha_guard,
                 navigation_client=client,
@@ -1542,7 +2070,7 @@ def _main(args: argparse.Namespace, policy: BackoffPolicy, config: Any) -> int:
                 device,
                 recovery,
                 recognizer,
-                timeout_seconds=args.timeout_minutes * 60.0,
+                timeout_seconds=timeout_minutes * 60.0,
                 captcha_guard=captcha_guard,
                 navigation_client=client,
             )
@@ -1554,7 +2082,7 @@ def _main(args: argparse.Namespace, policy: BackoffPolicy, config: Any) -> int:
             )
         )
         print(
-            f"[run] task={args.task} timeout={args.timeout_minutes:g}min "
+            f"[run] task={args.task} timeout={timeout_minutes:g}min "
             f"duration={game_duration if game_duration is not None else '-'}min",
             flush=True,
         )

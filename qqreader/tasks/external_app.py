@@ -129,7 +129,10 @@ def _foreground(machine):
                      if "topResumedActivity" in line or "mResumedActivity" in line)
 
 
-def run_external_apps(client, machine, *, timeout_seconds=600):
+DEFAULT_EXTERNAL_APP_TIMEOUT_SECONDS = 5 * 60
+
+
+def run_external_apps(client, machine, *, timeout_seconds=DEFAULT_EXTERNAL_APP_TIMEOUT_SECONDS):
     deadline = time.monotonic() + timeout_seconds
     stamp = time.strftime("%Y%m%d_%H%M%S")
     evidence = Path(machine.screenshot_dir) / "external_apps" / stamp
@@ -157,7 +160,7 @@ def run_external_apps(client, machine, *, timeout_seconds=600):
                 print("[external] 已确认应用中转页，点击页面返回箭头后复查", flush=True)
             time.sleep(1)
         for attempt in range(3):
-            if goto_reward_page(client):
+            if goto_reward_page(client, diag_dir=Path(machine.screenshot_dir) / "nav_diag"):
                 return True
             # A transient/unknown frame is observed again without blind BACK.
             shot = client.screencap()
@@ -332,7 +335,7 @@ def run_external_apps(client, machine, *, timeout_seconds=600):
                     # Reenter only from a positively identified reward page.
                     client.click_key(4)
                     time.sleep(1)
-                    if not goto_reward_page(client):
+                    if not goto_reward_page(client, diag_dir=Path(machine.screenshot_dir) / "nav_diag"):
                         break
                     print(f"[external] {name} 重新进入奖励页，刷新同一任务行", flush=True)
                 time.sleep(2)

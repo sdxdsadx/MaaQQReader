@@ -20,8 +20,9 @@ QQReader：Windows 本地运行的 QQ 阅读每日任务自动化（MaaFramework
 
 ## Dev environment
 
-- Python 3.10：用 `py -3.10`。不要改全局环境，不要随意加依赖；需要新依赖时先问用户。
-- 模拟器：MuMu 12 实例 0，ADB `127.0.0.1:16384`，分辨率 720×1280，包名 `com.qq.reader`。端口以本机配置和运行时为准，不写死。
+- Python 3.12（本机 `.venv`：`E:\MaaQQReader\.venv\Scripts\python.exe`，带 Tkinter/cv2/numpy/pytest，**勿装 Pillow** 以防 `auto_read_30min.py` 启用无遮挡保护的桌面抓屏盲点）。模板/文档旧写 `py -3.10` 在本机未安装。
+- 模拟器：本机为 MuMu 12 实例 4（`qq阅读`），ADB `127.0.0.1:16512`（端口可能动态漂移至 `16513`），分辨率 720×1280 @ 240 DPI，包名 `com.qq.reader`。端口以本机配置和运行时为准，不写死。
+- 运行产物统一落盘于仓库根目录 `runtime/`（`configs/qqreader.local.json` 使用 `../runtime/...`，`qqreader/reward/nav.py` 默认指向 `runtime/screenshots/nav_diag`；严禁再写入 `configs/runtime/`）。
 - 根目录只保留两个启动脚本，不要新增 bat/cmd：
   - `启动QQReaderGUI.cmd`：日常使用
   - `调试QQReader.cmd`：冷启动、体检、识别检查、单任务、测试、冷停止
@@ -49,6 +50,8 @@ QQReader：Windows 本地运行的 QQ 阅读每日任务自动化（MaaFramework
 - 检测到验证码时，不走普通恢复：不返回、不重启 App、不继续点击。状态记为 `BLOCKED_BY_CAPTCHA` / `WAITING_FOR_HUMAN`；求解后必须确认验证码已经消失。求解器改动归 QQR-34。
 - 任务从公共起点自己进入入口，例如广告任务从主页进入奖励页。
 - 成功只认该任务的 `success_condition`。例如广告必须看到广告卡 `12/12` 或该卡的"明日再来"；"已返回奖励页""没报错"都不算。
+- **Android 状态栏排除红线（720×1280 下 `y <= 35`）**：任何 OCR 关闭/返回字符（`X`/`×`/`<`/`く`/`←` 等）匹配都必须过滤 `y <= 35`（`box[1] > 35`），严禁把系统状态栏通知图标误点成页面关闭/返回钮导致跳步或卡死；后续遇到同类状态栏/非目标区误识报错时直接补 `y > 35` 过滤与实机坐标回归测试，无需再停下请示。
+- **福利页领奖先滑到目标行再判完成**：退出阅读/听书/游戏回到福利页时页面常复位到顶部，目标任务行在视口下方；未在当前视口看到目标行文案（且未见页底锚点）前，严禁把 `find_row_button() is None` 当成「已领取」提前收场。
 - 不要为修复单个任务而改 Gameflow 调度核心或备份目录。
 
 ### 滑动验证码（滑块）启动逻辑：禁止修改
@@ -95,7 +98,7 @@ CHANGELOG 条目和对应代码放在同一个提交里。
 
 终端和 PowerShell 窗口不能输入时，按下面的方式完成 Git 操作，不要另找绕过办法。
 
-- 客户端：GitHub Desktop（仓库已添加，显示名 `MaaQQReader`，路径 `G:\project_X`）。它直接使用 `github` 远端，不需要也不要添加 `origin`。
+- 客户端：GitHub Desktop（仓库路径 `E:\MaaQQReader`）。远端仅保留 `github`（已移除滞后的 `origin`）。
 - 建分支：`Ctrl+Shift+N` → 输入分支名 → 弹出“Switch branch”时选 **Bring my changes to …**。不要选 “Leave my changes on master”，那会 stash 掉别人的改动。
 - 只提交本次文件：Changes 列表先点顶部复选框全部取消 → 在 Filter 里逐个搜本次文件名并勾选 → 确认按钮显示 “Commit N files”，N 与本次文件数一致 → 填摘要和描述 → Commit。
 - 推送：`Ctrl+P`，或点顶部 “Publish branch / Push github”。按钮变成 “Fetch github · Last fetched just now” 即表示已无待推送提交。
@@ -118,7 +121,7 @@ CHANGELOG 条目和对应代码放在同一个提交里。
   - `_backup_*/`、`*.bak*`（注意：因此从 GitHub 克隆的仓库缺少听书任务依赖的旧流程脚本，换机时需要单独拷贝该目录）
   - `.hermes/`、`.serena/`
   - 任何密钥、token、cookie
-  - 以上规则已写入 `.gitignore`（2026-09-27）。远端 `master` 仍跟踪着 `runtime/screenshots/ad_watch/captcha_now.png`，停止跟踪需用户同意后执行 `git rm --cached`。
+  - 历史注记：`runtime/screenshots/ad_watch/captcha_now.png` 已从 `HEAD` 与 `github/master` 移除且本机不存在。
   - 如果发现这些内容已经被跟踪或已经推送，停下报告，不要自己改写历史。
 - 示例配置里只放占位值。不在源码中写死盘符、用户名或绝对路径。
 - 禁止在 App 里执行以下操作：充值、购买、邀请、分享、提交个人信息、第三方授权登录。

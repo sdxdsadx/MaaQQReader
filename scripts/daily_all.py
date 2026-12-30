@@ -15,7 +15,6 @@
 from __future__ import annotations
 
 import argparse
-import os
 import json
 import os
 import subprocess
@@ -27,7 +26,8 @@ from pathlib import Path
 if str(Path(__file__).resolve().parents[1]) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from qqreader.runner.exit_codes import describe_exit_code
+from qqreader.gui.task_catalog import default_timeout_minutes
+from qqreader.runner.exit_codes import EXIT_BLOCKED_BY_CAPTCHA, describe_exit_code
 from qqreader.workflow import (
     DailyFlowRecorder,
     DailyFlowRun,
@@ -77,61 +77,47 @@ def bind_mumu_device(machine) -> str:
     return address
 
 
-def _find_nearby_claim(boxes, card_markers=("每日听书", "已听")):
-    """返回与目标任务卡同一行的领取按钮 OCR 框；已在奖励页也可调用。"""
-    cards = [item for item in boxes if any(marker in item[0] for marker in card_markers)]
-    claims = [item for item in boxes if item[0].strip() in {"领取", "立即领取"}]
-    for _card_text, card_box in cards:
-        nearby = [item for item in claims if abs(item[1][1] - card_box[1]) < 150]
-        if nearby:
-            return nearby[0]
-    return None
+def task_timeout_minutes(task: str, extra: list[str] | None = None) -> float:
+    """按任务类型与时长参数计算合适的单任务超时（分钟），避免短任务空等 40 分钟。"""
+    args = list(extra or [])
+    if task == "DailyGameFlow" and "--duration-minutes" in args:
+        idx = args.index("--duration-minutes")
+        if idx + 1 < len(args):
+            try:
+                return max(8.0, float(args[idx + 1]) + 14.0)
+            except ValueError:
+                pass
+    if task in ("DailyReadingFlow", "DailyAudiobookFlow") and "--minutes" in args:
+        idx = args.index("--minutes")
+        if idx + 1 < len(args):
+            try:
+                buffer_min = 8.0 if task == "DailyReadingFlow" else 7.0
+                return max(8.0, float(args[idx + 1]) + buffer_min)
+            except ValueError:
+                pass
+    if task == "WeeklyReadingFlow" and "--max-daily-minutes" in args:
+        idx = args.index("--max-daily-minutes")
+        if idx + 1 < len(args):
+            try:
+                return max(15.0, float(args[idx + 1]) + 15.0)
+            except ValueError:
+                pass
+    if task == "SundayLotteryFlow":
+        return default_timeout_minutes(task, default=5.0)
+    return default_timeout_minutes(task, default=30.0)
 
 
-def _audiobook_reward_done(boxes) -> bool:
-    cards = [item for item in boxes if "每日听书" in item[0] or "已听" in item[0]]
-    done = [
-        item
-        for item in boxes
-        if "已领20赠币" in item[0] or item[0].strip() == "明日再来"
-    ]
-    return any(abs(status[1][1] - card[1][1]) < 150 for card in cards for status in done)
-
-
-def _find_audiobook_float_close(boxes):
-    """在书架页定位听书悬浮条的关闭按钮。
-
-    悬浮条位于左下角，OCR 通常只识别出 ``X``/``×``；限定位置可避免误点
-    奖励页邀请区域中的同名字符。
-    """
-    candidates = [
-        item
-        for item in boxes
-        if item[0].strip().lower() in {"x", "×"}
-        and item[1][0] < 300
-        and item[1][1] > 850
-    ]
-    return max(candidates, key=lambda item: item[1][0], default=None)
-
-
-def _find_shelf_reward_entry(boxes):
-    """定位书架顶部的阅读时长/赠币奖励入口，兼容动态金额文案。"""
-    candidates = [
-        item
-        for item in boxes
-        if item[1][1] < 350
-        and "赠币" in item[0]
-        and ("领" in item[0] or "兑" in item[0])
-    ]
-    return max(candidates, key=lambda item: item[1][0], default=None)
-
-
-def run(task: str, extra: list[str]) -> tuple[int, float]:
+def run(task: str, extra: list[str], timeout_minutes: float | None = None) -> tuple[int, float]:
     stamp = datetime.now().strftime("%Y%m%d")
     # 每任务独立日志，避免并发/缓冲交错混串
     log = LOGDIR / f"daily_all_{stamp}_{task}.log"
+    effective_timeout = (
+        float(timeout_minutes)
+        if timeout_minutes is not None
+        else task_timeout_minutes(task, extra)
+    )
     cmd = [PY, str(RUN_TASK), "--config", str(CONFIG), "--task", task,
-           "--timeout-minutes", "40"] + extra
+           "--timeout-minutes", f"{effective_timeout:g}"] + extra
     t0 = time.time()
     print(f"[{datetime.now():%H:%M:%S}] ▶ {task}", flush=True)
     with open(log, "a", encoding="utf-8") as fh:
@@ -190,6 +176,8 @@ def _main() -> int:
     ap.add_argument("--skip-ad", action="store_true")
     ap.add_argument("--skip-level-ad", action="store_true")
     ap.add_argument("--skip-external-app", action="store_true")
+    ap.add_argument("--skip-sunday-lottery", action="store_true")
+    ap.add_argument("--skip-weekly-reading", action="store_true")
     ap.add_argument("--force", action="store_true", help="忽略当日成功记录, 强制重跑所选任务")
     ap.add_argument("--plan-only", action="store_true", help="仅显示当日剩余任务, 不操作设备")
     ap.add_argument("--game-minutes", type=int, default=22,
@@ -210,6 +198,13 @@ def _main() -> int:
         plan.append(("DailyLevelAdFlow", []))
     if not args.skip_external_app:
         plan.append(("DailyExternalAppFlow", []))
+    if not args.skip_sunday_lottery:
+        from qqreader.tasks.sunday_lottery import is_sunday_business_day
+
+        if args.force or is_sunday_business_day():
+            plan.append(("SundayLotteryFlow", ["--force"] if args.force else []))
+    if not args.skip_weekly_reading:
+        plan.append(("WeeklyReadingFlow", []))
 
     from qqreader.config import load_config
     from qqreader.daily_plan import completed_today
@@ -300,6 +295,8 @@ def _main() -> int:
         print(f"{step.state.value:<10} {step.snapshot.task_key} ({duration:.0f}s)")
     print(f"流水线状态：{flow.state.value}")
     print(f"流水线记录：{record_path}")
+    if flow.state is FlowRunState.BLOCKED_BY_CAPTCHA:
+        return EXIT_BLOCKED_BY_CAPTCHA
     return 0 if flow.state is FlowRunState.SUCCEEDED else 1
 
 
@@ -310,10 +307,15 @@ def main() -> int:
     from qqreader.config import load_config
     from qqreader.emulator_cleanup import shutdown_emulator
     machine = load_config(CONFIG).machine
+    code: int | None = None
     try:
-        return _main()
+        code = _main()
+        return code
     finally:
-        shutdown_emulator(machine)
+        if code == EXIT_BLOCKED_BY_CAPTCHA:
+            print("[验证码] 保留模拟器与验证码现场，需人工处理；不执行退出清理。", flush=True)
+        else:
+            shutdown_emulator(machine)
 
 
 if __name__ == "__main__":

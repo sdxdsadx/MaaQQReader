@@ -149,7 +149,7 @@ def test_default_config_is_placeholder_only() -> None:
     config = default_config()
     assert config.machine.adb_address == "127.0.0.1:16384"
     assert "path" in config.machine.adb_path.lower()
-    assert config.task("DailyAdFlow").timeout_seconds == 2700
+    assert config.task("DailyAdFlow").timeout_seconds == 1800
 
 
 def test_task_lookup_error_is_clear() -> None:

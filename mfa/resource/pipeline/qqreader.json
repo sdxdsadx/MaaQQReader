@@ -19,7 +19,7 @@
         "custom_action_param": {
             "task": "DailyReadingFlow",
             "minutes": 35,
-            "timeout_minutes": 50,
+            "timeout_minutes": 43,
             "book_title": "宇智波"
         }
     },
@@ -29,7 +29,7 @@
         "custom_action_param": {
             "task": "DailyAudiobookFlow",
             "minutes": 35,
-            "timeout_minutes": 50,
+            "timeout_minutes": 42,
             "book_title": "全职法师",
             "cover_image": "",
             "first_book_fallback": true
@@ -41,7 +41,7 @@
         "custom_action_param": {
             "task": "DailyGameFlow",
             "duration_minutes": 25.0,
-            "timeout_minutes": 35
+            "timeout_minutes": 36
         }
     },
     "QQR_DailyAdFlow": {
@@ -49,7 +49,7 @@
         "custom_action": "QQReaderRunTask",
         "custom_action_param": {
             "task": "DailyAdFlow",
-            "timeout_minutes": 45
+            "timeout_minutes": 30
         }
     },
     "QQR_DailyExternalAppFlow": {
@@ -57,7 +57,7 @@
         "custom_action": "QQReaderRunTask",
         "custom_action_param": {
             "task": "DailyExternalAppFlow",
-            "timeout_minutes": 30
+            "timeout_minutes": 5
         }
     },
     "QQR_DailyLevelAdFlow": {
@@ -65,7 +65,26 @@
         "custom_action": "QQReaderRunTask",
         "custom_action_param": {
             "task": "DailyLevelAdFlow",
-            "timeout_minutes": 30
+            "timeout_minutes": 15
+        }
+    },
+    "QQR_SundayLotteryFlow": {
+        "action": "Custom",
+        "custom_action": "QQReaderRunTask",
+        "custom_action_param": {
+            "task": "SundayLotteryFlow",
+            "timeout_minutes": 5,
+            "force_any_day": false
+        }
+    },
+    "QQR_WeeklyReadingFlow": {
+        "action": "Custom",
+        "custom_action": "QQReaderRunTask",
+        "custom_action_param": {
+            "task": "WeeklyReadingFlow",
+            "max_daily_minutes": 75.0,
+            "timeout_minutes": 90,
+            "book_title": "宇智波"
         }
     },
     "QQR_ClaimOneReward": {
@@ -73,7 +92,7 @@
         "custom_action": "QQReaderRunTask",
         "custom_action_param": {
             "task": "ClaimOneReward",
-            "timeout_minutes": 10
+            "timeout_minutes": 4
         }
     },
     "QQR_ClaimAudiobookReward": {
@@ -81,7 +100,7 @@
         "custom_action": "QQReaderRunTask",
         "custom_action_param": {
             "task": "ClaimAudiobookReward",
-            "timeout_minutes": 10
+            "timeout_minutes": 4
         }
     }
 }

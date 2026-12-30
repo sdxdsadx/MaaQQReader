@@ -113,10 +113,45 @@ class ReadingTests(unittest.TestCase):
                 read.assert_called_once()
 
     def test_today_optional_external_failure_is_a_warning_not_the_missing_task(self):
-        path = ROOT / 'configs/runtime/records/daily_flows/daily_20261110_074956_4d84e893.json'
-        data = json.loads(path.read_text(encoding='utf-8'))
-        self.assertEqual(set(data['assessment']['missing']), {'DailyReadingFlow', 'DailyLevelAdFlow'})
-        self.assertTrue(any('DailyExternalAppFlow' in w for w in data['assessment']['warnings']))
+        from qqreader.daily_plan import reconcile_run
+        from qqreader.workflow import DailyFlowRun, FlowRunState, FlowStepSnapshot
+
+        now = datetime(2026, 11, 10, 7, 49, 56)
+        snapshots = [
+            FlowStepSnapshot.create(
+                step_id='01-DailyReadingFlow-1',
+                task_key='DailyReadingFlow',
+                display_name='每日阅读',
+            ),
+            FlowStepSnapshot.create(
+                step_id='02-DailyLevelAdFlow-1',
+                task_key='DailyLevelAdFlow',
+                display_name='等级页广告',
+            ),
+            FlowStepSnapshot.create(
+                step_id='03-DailyExternalAppFlow-1',
+                task_key='DailyExternalAppFlow',
+                display_name='外部应用',
+            ),
+            FlowStepSnapshot.create(
+                step_id='04-DailyAdFlow-1',
+                task_key='DailyAdFlow',
+                display_name='每日广告',
+            ),
+        ]
+        run = DailyFlowRun.start(snapshots, at=now)
+        run.complete_current(2, reason='reading failed', at=now + timedelta(seconds=1))
+        run.start_next(at=now + timedelta(seconds=2))
+        run.complete_current(2, reason='level ad failed', at=now + timedelta(seconds=3))
+        run.start_next(at=now + timedelta(seconds=4))
+        run.complete_current(2, reason='external app failed', at=now + timedelta(seconds=5))
+        run.start_next(at=now + timedelta(seconds=6))
+        run.complete_current(0, at=now + timedelta(seconds=7))
+        with tempfile.TemporaryDirectory() as tmp:
+            reconcile_run(run, [tmp])
+        self.assertIs(run.state, FlowRunState.COMPLETED_WITH_ERRORS)
+        self.assertEqual(set(run.assessment['missing']), {'DailyReadingFlow', 'DailyLevelAdFlow'})
+        self.assertTrue(any('DailyExternalAppFlow' in w for w in run.assessment['warnings']))
 
 
 class LevelAdReplayTests(unittest.TestCase):

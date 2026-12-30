@@ -43,7 +43,7 @@
      额度按用途分账：启动前清残留 1 次（residue）、运行中死页 3 次（deadpage），
      互不吃额度；额度用尽只 force-stop、不启动（不留死页污染下一轮），再判失败
      退出（exit 23）。2026-11-25 起 deadpage 与关页阶梯改为「每次运行独立额度
-     ＋每日总上限」（deadpage 2/次·6/天，关页阶梯 3/次·12/天），右上 X 最多探测
+     ＋每日总上限」（deadpage 2/次·8/天，关页阶梯 3/次·18/天，2026-12-05 上调），右上 X 最多探测
      MAX_X_CLICKS=2 次。重启只
      恢复现场，不计礼物、不放宽 PASS 判据（PASS 仍只认账户数字增长）。抖音/
      第三方授权页一律不打开、不登录、不点「立即领取」。
@@ -90,7 +90,8 @@ K_EXIT_DIALOG = ("现在退出就没有奖励哦", "现在离开没有奖励哦"
 # 福利（奖励）页特征文案 + 书架顶部「本周阅读」卡片右侧入口按钮（Maa 720x1280）。
 # 实测 2026-10-26：点 (620,160) 进奖励中心；(600,188) 会打开一本书。
 WELFARE_KEYS = ("今日已获赠币", "每日阅读领赠币", "今日还可领",
-                "看小视频领好礼", "玩游戏领赠币", "获奖记录")
+                "完成小视频任务领好礼", "看小视频领好礼", "玩游戏领赠币", "获奖记录")
+WATCH_ROW_ANCHORS = ("完成小视频任务领好礼", "看小视频领好礼", "每看完1次", "获得1个礼物")
 SHELF_CARD_BTN = (620, 160)
 # 创意按钮：按优先级排列，文案随广告主变化。
 # 实测补充（2026-10-25）：京东这条广告的底部按钮是「立即抢购」，不在旧词表里，
@@ -162,7 +163,18 @@ SINGLE_PAGE_POLL_GAP = 2.5
 RESTART_BUDGET_MAX = {"residue": 1, "deadpage": 3}
 RESTART_SCOPES = ("residue", "deadpage")
 DEFAULT_RESTART_SCOPE = "deadpage"
-EXIT_DEAD_PAGE = 23             # 死页且受控重启额度已用尽
+EXIT_DEAD_PAGE = 23             # 死页额度用尽（2026-12-05 起也用于「关页阶梯当日额度用尽且本轮未结算」）
+
+class LadderDailyQuotaExhausted(RuntimeError):
+    """2026-12-05：关页阶梯「当日」额度用尽且本轮未结算 → 结束本次广告运行。
+
+    现场（12-05 close_ladder_ledger.jsonl / bounded_restart_ledger.jsonl 原文）：
+    09:20 起阶梯 12/12 用尽（denied、budget_scope=daily、attempted=false），之后每轮
+    照旧走受控重启，09:21–09:35 连烧 5 次，礼物 (11,12)→(11,12)、赠币 174→174 零增长，
+    最后靠广告独立超时 30 分钟收场（exit=11），第 12 个礼物没拿到。现在这种情形直接以
+    EXIT_DEAD_PAGE 结束本次运行，由外层「停止本轮、保留现场」，不再空转到超时。
+    """
+
 RESTART_LEDGER = LOG_DIR / "bounded_restart_ledger.jsonl"
 
 
@@ -404,16 +416,23 @@ HOME_ACTIVITY = "com.qq.reader/com.qq.reader.activity.MainFlutterActivity"
 # 就把 close_ladder 6/6、deadpage 3/3 烧光；之后 10:32/10:48/10:59/11:10 的重跑全部
 # denied、attempts=0，一次都没真试就判 FAIL，只能人工重置令牌——11-23 起第 3 天同一根因。
 # 现在：每次进程运行（一次 mvp_ad_flow.py 调用，run_id 区分）独立领 close_ladder 3 次、
-# deadpage 2 次；另设每日总上限 close_ladder 12 次、deadpage 6 次防跑飞。两层都用
+# deadpage 2 次；另设每日总上限 close_ladder 18 次、deadpage 8 次防跑飞（2026-12-05
+# 由 12/6 上调，理由见下方常量注释）。两层都用
 # O_CREAT|O_EXCL 令牌原子领取：先查本次运行余量 → 领每日令牌 → 领本次运行令牌。
 # 11-25 之前的旧批键令牌（close_ladder_<batch>_<n> / bounded_restart_<batch>_deadpage_<n>）
 # 按「同一个每日格子的另一种文件名」计入当日上限（真实发生过的尝试不能一笔勾销），
 # 不删除、不改名。residue（启动前清残留 1 次/天批）维持原样，不走这里。
 # ---------------------------------------------------------------------------
 CLOSE_LADDER_RUN_MAX = 3
-CLOSE_LADDER_DAILY_MAX = 12
+# 2026-12-05：每日上限 12 → 18。依据：每天要拿满 12 个礼物，而右上 X 是素材
+# 自画的假按钮（11-24 实测），每关一个广告页至少要烧 1 次关页阶梯 —— 12 次等于
+# 零余量，只要有一条素材不结算（12-05 sig=943bd7cf50ce55ec），当天必然拿不满
+# 12/12，之后每轮都是 denied。多给的 6 次是「素材不结算 → 关页换下一条」的重试
+# 余量，不是放松判据（PASS 仍只认账户数字增长）。
+CLOSE_LADDER_DAILY_MAX = 18
 DEADPAGE_RUN_MAX = 2
-DEADPAGE_DAILY_MAX = 6
+# 2026-12-05：每日上限 6 → 8，同样为素材不结算的重试留余量（每次运行 2 次不变）。
+DEADPAGE_DAILY_MAX = 8
 QUOTA_DAILY_EXHAUSTED_MSG = "当天额度已耗尽，需人工重置"
 QUOTA_RUN_EXHAUSTED_MSG = "本次运行额度已用尽（下次运行重新计，不需人工）"
 
@@ -456,7 +475,9 @@ UIA_DUMP_REMOTE = "/sdcard/qqr_ladder_uidump.xml"
 CAPTCHA_WATCH_SECONDS = 30.0        # 关页后主动盯验证弹层的窗口
 CAPTCHA_WATCH_GAP = 1.5             # 轮询间隔
 CAPTCHA_CLEAN_POLLS_TO_STOP = 6     # 连续 6 次干净（≈9s）才提前收工，不空等满 30s
-CAPTCHA_SLIDE_ROUNDS = 3            # 每次求解尝试内部的滑动轮数（被拒后拼图会重新随机化）
+CAPTCHA_SLIDE_ROUNDS = 6            # 每次求解尝试内部的滑动轮数（被拒后拼图会重新随机化）
+# 2026-12-08：原来给 3 轮，与 scripts/live_captcha_auto.py 的 --max-rounds 默认 6 不一致；
+# 验证弹窗渲染约 7s，3 轮等不到轨道就用尽 → 实跑两次各 8.0s 后 BLOCKED_BY_CAPTCHA。
 CAPTCHA_SOLVER_DEADLINE = 180.0     # 单次求解的硬截止；超时杀整棵进程树
 
 # ---------------------------------------------------------------------------
@@ -810,7 +831,7 @@ def parse_uia_left_close_nodes(xml_text: str) -> list:
             continue
         cx, cy = round((x1 + x2) / 2 * scale), round((y1 + y2) / 2 * scale)
         w, h = (x2 - x1) * scale, (y2 - y1) * scale
-        if cx >= zone_x or cy >= zone_y or cy < 30 or w > 360 or h > 200:
+        if cx >= zone_x or cy >= zone_y or cy <= 35 or w > 360 or h > 200:
             continue
         label = (node.get("content-desc") or node.get("text")
                  or node.get("resource-id") or node.get("class") or "")
@@ -1091,7 +1112,7 @@ def _dead_page_exit(client, adb: str, dev: str, tag: str, where: str,
     if note:
         log(f"  QUOTA_EXHAUSTED kind={scope} scope={bscope} attempted=false：{note}")
     log("VERDICT: FAIL 广告页退不出，受控重启额度已用尽"
-        "（residue 1 次/天；deadpage 每次运行 2 次、每日 6 次）"
+        "（residue 1 次/天；deadpage 每次运行 2 次、每日 8 次）"
         + (f"：{note}" if note else ""))
     stopped = stop_app_only(adb, dev)
     out = RestartOutcome(reason=f"死页额度用尽：{where}", denied=True,
@@ -1106,16 +1127,16 @@ def _dead_page_exit(client, adb: str, dev: str, tag: str, where: str,
 
 
 def reenter_ad(client, attempts: int = 4) -> bool:
-    """受控重启回到福利页后，重新点「立即观看」换一条广告。"""
+    """受控重启回到福利页后，重新点「立即观看/去完成」换一条广告。"""
     for _ in range(attempts):
-        pt, label = find(ocr_rows(client), "立即观看")
+        pt, label = find_watch_button(ocr_rows(client))
         if pt is not None:
             log(f"  重新点「{label}」@ {pt} 换一条广告")
             client.click(*pt)
             time.sleep(4.0)
             return True
         time.sleep(2.0)
-    log("  ⚠️ 重启后没找到「立即观看」→ 本轮放弃")
+    log("  ⚠️ 重启后没找到「立即观看/去完成」→ 本轮放弃")
     return False
 
 
@@ -1155,6 +1176,23 @@ def captcha_solver_settings(config_path=None):
     except Exception as exc:  # noqa: BLE001
         log(f"  (读 captcha 配置失败 {type(exc).__name__}: {exc} → 用默认 {solver}/{attempts})")
     return solver, max(1, attempts)
+
+
+def captcha_slide_rounds(config_path=None) -> int:
+    """每次求解尝试传给子进程的轮数：captcha.slide_rounds，未配置时用 6。
+
+    与 scripts/live_captcha_auto.py 的 --max-rounds 默认值对齐（2026-12-08）。
+    """
+    rounds = CAPTCHA_SLIDE_ROUNDS
+    try:
+        cfg = load_config(config_path) if config_path else None
+        cap = getattr(cfg, "captcha", None) if cfg is not None else None
+        if cap is not None:
+            rounds = int(getattr(cap, "slide_rounds", rounds) or rounds)
+    except Exception as exc:  # noqa: BLE001
+        log(f"  (读 captcha.slide_rounds 失败 {type(exc).__name__}: {exc}"
+            f" → 用默认 {rounds})")
+    return max(1, rounds)
 
 
 def _kill_tree(pid) -> None:
@@ -1226,6 +1264,7 @@ def run_captcha_solver(client, config_path, deadline: float = CAPTCHA_SOLVER_DEA
     全程**不按 BACK、不点取消**——验证框是结算的前置校验，丢掉就等于放弃结算。
     """
     solver, attempts = captcha_solver_settings(config_path)
+    rounds = captcha_slide_rounds(config_path)
     if solver != "slide":
         log(f"  ⚠️ captcha.solver={solver}（本项目只有 slide 求解器，不接外部验证码服务）"
             f" → 仍用 slide")
@@ -1237,8 +1276,8 @@ def run_captcha_solver(client, config_path, deadline: float = CAPTCHA_SOLVER_DEA
             log("  ⏱ 求解总预算已用完 → 停止尝试")
             break
         log(f"  === 验证码求解 第 {attempt}/{attempts} 次"
-            f"（每次 {CAPTCHA_SLIDE_ROUNDS} 轮滑动，solver={solver}）===")
-        rc, timed_out, tail = _run_solver_once(config_path, CAPTCHA_SLIDE_ROUNDS, left)
+            f"（每次 {rounds} 轮滑动，solver={solver}）===")
+        rc, timed_out, tail = _run_solver_once(config_path, rounds, left)
         last_tail = tail
         time.sleep(2.0)
         last_rows = ocr_rows(client)
@@ -1344,6 +1383,37 @@ def find(rows, needle):
     return hits[0][0], hits[0][1]
 
 
+def find_watch_button(rows):
+    """定位小视频广告卡右侧入口按钮（「立即观看」或新版「去完成」）。
+
+    福利页上方「限时任务领赠币」也有「去完成」按钮，因此必须锚定在
+    小视频礼物卡的 y 带内查找，严禁无锚点全局匹配「去完成」。
+    """
+    pt, label = find(rows, "立即观看")
+    if pt is not None:
+        return pt, label
+    anchor_y = None
+    for text, box in rows:
+        if any(anchor in text for anchor in WATCH_ROW_ANCHORS):
+            anchor_y = box[1]
+            break
+    if anchor_y is None:
+        return None, None
+    hits = []
+    for text, box in rows:
+        t = text.strip()
+        if t not in ("去完成", "立即观看"):
+            continue
+        x, y, w, h = box
+        cx, cy = x + w // 2, y + h // 2
+        if cx >= 450 and (anchor_y - 60) <= cy <= (anchor_y + 140):
+            hits.append((abs(cy - anchor_y), (cx, cy), t))
+    if not hits:
+        return None, None
+    hits.sort(key=lambda item: item[0])
+    return hits[0][1], hits[0][2]
+
+
 def find_creative(rows):
     """找广告创意按钮（底部 CTA）。优先命中底部（y 大）的那个，避免点到标题里的同名字。
 
@@ -1407,7 +1477,8 @@ def find_corner_x(rows):
         if t in ("X", "x", "×", "✕", "╳") and len(t) == 1:
             x, y, w, h = box
             cx, cy = x + w // 2, y + h // 2
-            if cx > 560 and cy < 320:
+            # 720x1280 顶部 y<=35 为 Android 状态栏，不能当作广告关闭 X。
+            if cx > 560 and y > 35 and cy < 320:
                 score = (cy, -cx)
                 if best is None or score < best[0]:
                     best = (score, (cx, cy))
@@ -1439,7 +1510,8 @@ def find_back_button(rows):
             continue
         x, y, w, h = box
         cx, cy = x + w // 2, y + h // 2
-        if cy <= 220 and cx <= 300:          # 只在左上角区域取
+        # 720x1280 顶部 y<=35 为 Android 状态栏，排除通知图标被误识为 </く 导致误点状态栏。
+        if y > 35 and cy <= 220 and cx <= 300:          # 只在左上角区域取
             cands.append((cy, cx, cx, cy, t))
     if cands:
         cands.sort()
@@ -1760,8 +1832,10 @@ def _close_candidates(rows) -> list:
         if pt is None or label in ("跳过",):
             continue
         x, y = pt
+        if y <= 35:
+            continue
         for dx, dy in ((0, 0), (0, -10), (0, 10), (-10, 0), (10, 0)):
-            cands.append((x + dx, y + dy, label if not (dx or dy) else label + "·偏"))
+            cands.append((x + dx, max(36, y + dy), label if not (dx or dy) else label + "·偏"))
     fx = find_corner_x(rows)
     if fx:
         cands.append((fx[0], fx[1], "X·OCR"))
@@ -1883,26 +1957,52 @@ def save_creative_skips(data: dict) -> None:
         log(f"  (创意跳过名单写入失败 {type(exc).__name__}: {exc})")
 
 
+_CLOCK_RE = re.compile(r"(?<!\d)\d{1,2}:\d{2}(?!\d)")
+_CREATIVE_GLYPH_RE = re.compile(r"[0-9A-Za-z\u4e00-\u9fff]")
+
+
+def _normalize_creative_text(text: str) -> str:
+    """落地页 OCR 归一化：去掉屏上时间、数字噪声与标点，只留稳定字形。
+
+    计时器（浏览广告7秒）、计数（◆0）、状态栏时间（1:24 / 9:37）、价格库存
+    每秒都在变；不归一化的话同一条素材每轮都算出新签名，跳过名单学不到东西。
+    """
+    t = (text or "").strip()
+    if not t:
+        return ""
+    t = _CLOCK_RE.sub(" ", t)                     # 9:37 / 10:30 这种状态栏时间
+    t = re.sub(r"\d+", "#", t)                    # 天数 / 倒计时 / 库存 / 价格
+    return "".join(ch for ch in t
+                   if ch == "#" or _CREATIVE_GLYPH_RE.match(ch))
+
+
+def _has_glyph(token: str) -> bool:
+    """token 里至少有一个字母/汉字才算证据（纯符号 `< ×` 不算）。"""
+    return bool(_CREATIVE_GLYPH_RE.search(token or ""))
+
+
 def _act_class(act: str) -> str:
     m = re.search(r"([A-Za-z0-9_.]+)/([A-Za-z0-9_.$]+)", act or "")
     return m.group(2) if m else (act or "")[-40:]
 
 
-def creative_signature(rows, act: str = "") -> str:
-    """创意签名 = OCR 稳定文案（去掉计时/计数/时间抖动）+ 广告 Activity。
+def _act_pkg(act: str) -> str:
+    """从 `mCurrentFocus=Window{..u0 pkg/Activity}` 里取广告包名。"""
+    m = re.search(r"([A-Za-z0-9_.]+)/([A-Za-z0-9_.$]+)", act or "")
+    return m.group(1) if m else ""
 
-    计时器每秒在变（浏览广告7秒→4秒→1秒）、计数 ◆0、时间 1:24 都不稳定，
-    必须先归一化，否则同一条素材每次都被当成新创意，跳过名单永远不生效。
+
+def _creative_tokens(rows) -> list:
+    """签名的**稳定文案证据**；空列表表示这帧没有可用文案（调用方不要硬造签名）。
+
+    2026-12-01：真实广告位（com.qq.e.tg.RewardvideoPortraitADActivity、
+    com.byazt.dv.Stub_Standard_Portrait_Activity）的落地帧只有「广告 / 反馈 /
+    上滑或点击领取 / 商品标题」这类短文案，旧实现过滤后 hints 常常为空，
+    签名只剩 Activity 一条 → 不同素材撞成同一个 sig，或者干脆没有 sig。
     """
-    joined = texts(rows)
-    marker = re.sub(r"\d+", "#", single_page_ad(rows) or "")   # 只有计时行时 marker 也含数字
-    skel = ""
-    m = SINGLE_PAGE_TIMING_RE.search(joined)
-    if m:
-        skel = re.sub(r"\d+", "#", m.group(1))
     hints = []
-    for text, _box in rows:
-        t = (text or "").strip()
+    for raw, _box in rows:
+        t = (raw or "").strip()
         if len(t) < 3 or len(t) > 14:
             continue
         if re.fullmatch(r"[\d:#.\s]+", t):
@@ -1911,8 +2011,40 @@ def creative_signature(rows, act: str = "") -> str:
             continue
         if any(k in t for k in K_WECHAT_OPEN):
             continue
-        hints.append(re.sub(r"\d+", "#", t))
-    blob = "|".join([marker, skel] + sorted(set(hints))[:4]) + "||" + _act_class(act)
+        t = re.sub(r"\d+", "#", t)
+        if _has_glyph(t):
+            hints.append(t)
+    if hints:
+        return sorted(set(hints))[:4]
+    # 兜底：整帧归一化（去屏上时间、去数字噪声、去标点），最多 6 条。
+    fallback = set()
+    for raw, _box in rows:
+        n = _normalize_creative_text(raw)
+        if len(n) >= 2 and _has_glyph(n):
+            fallback.add(n)
+    return sorted(fallback)[:6]
+
+
+def creative_signature(rows, act: str = "") -> str:
+    """创意签名 = 归一化落地文案 + 广告容器 Activity + 包名。
+
+    计时器每秒在变（浏览广告7秒→4秒→1秒）、计数 ◆0、时间 1:24 都不稳定，
+    必须先归一化，否则同一条素材每次都被当成新创意，跳过名单永远不生效。
+
+    2026-12-01：真实广告位（RewardvideoPortraitADActivity / Stub_Standard_
+    Portrait_Activity）以前只有「单页浏览型」「邀请类落地页」两处会算签名，
+    其余分支的素材记账恒为 none（no_creative_signature）→ 跳过名单对这类素材
+    永远学不到东西，坏素材每天被重复踩。现在主循环读完落地帧就先算一次签名，
+    包名也进 blob：同一素材跨轮/跨日一致，不同素材能区分。
+    """
+    joined = texts(rows)
+    marker = re.sub(r"\d+", "#", single_page_ad(rows) or "")   # 只有计时行时 marker 也含数字
+    skel = ""
+    m = SINGLE_PAGE_TIMING_RE.search(joined)
+    if m:
+        skel = re.sub(r"\d+", "#", m.group(1))
+    tokens = _creative_tokens(rows)
+    blob = "|".join([marker, skel] + tokens) + "||" + _act_pkg(act) + "/" + _act_class(act)
     return hashlib.sha1(blob.encode("utf-8")).hexdigest()[:16]
 
 
@@ -2084,6 +2216,23 @@ def finalize_creative_accounting(sig: str, *, act: str = "", sample: str = "",
             "skip": bool(entry.get("skip")) and not entry.get("settled_at")}
 
 
+def creative_close_chain_ok(*, page_back_on_welfare: bool, exiting: bool,
+                            restarts_in_run: int = 0) -> bool:
+    """2026-12-01：关页链路正常 = 本轮最终回到福利页（含受控重启成功恢复）。
+
+    以前硬要求「本轮受控重启次数 == 0」，于是一走兜底就永远学不到东西：
+    「阶梯三级全失败 → 受控重启拉回福利页 → 礼物/赠币没涨」这种轮次被判成
+    「链路不干净」→ 不记 strike → 同一条坏素材天天被重踩（11-30 09:46/09:49、
+    12-01 09:23/09:27 各烧掉 2/6 受控重启额度，素材记账全是 none）。
+
+    现在的判据（AUTO-MAS 口径）：本轮最终回到福利页 + 验证码已清 + 账户数字已复核
+    未涨。`restarts_in_run` 只留证据（日志照写），不再一票否决。
+    阶梯全失败且重启也没恢复的轮次早就 return 23，走不到记账点；
+    settled_at 互斥（当天已结算的创意恒不 strike、恒不 skip）不受影响。
+    """
+    return bool(page_back_on_welfare or exiting)
+
+
 def restarts_during_run(tag: str, since: str = "") -> int:
     """数本轮在「受控重启台账」里留下几次记录（含被拒）。
 
@@ -2137,7 +2286,8 @@ def close_skipped_creative(client, adb: str, dev: str, tag: str = "x") -> bool:
 
 
 def close_ad(client, adb: str, dev: str, tag: str = "x", rounds: int = 8,
-             restart_hook=None, ladder_budget=None, config_path=None) -> bool:
+             restart_hook=None, ladder_budget=None, config_path=None,
+             settled: bool = False) -> bool:
     """**优先点 X** 关闭广告（用户 2026-10-26 明确要求），BACK 只作最后兜底。
 
     成功判据是「福利页文案出现」（WELFARE_KEYS），不是「Activity 名字变了」——
@@ -2271,7 +2421,7 @@ def close_ad(client, adb: str, dev: str, tag: str = "x", rounds: int = 8,
 
     # 2026-11-24：X 点不动时**不再**直接烧 deadpage 额度。先走关页阶梯
     # （左上 < → BACK → HOME + am start），阶梯有独立额度（2026-11-25 起每次运行
-    # 3 次 + 每日 12 次），三级全失败才算 dead page、才动 deadpage 的令牌。
+    # 3 次 + 每日 18 次），三级全失败才算 dead page、才动 deadpage 的令牌。
     log(f"  ⚠️ X轮数={x_clicks} 未退出 → 关页阶梯（左上 < → BACK → HOME+am start）")
     ladder = close_ladder(client, adb, dev, tag, budget=ladder_budget,
                           reason="广告页 X 点不动", x_clicks=x_clicks)
@@ -2285,9 +2435,20 @@ def close_ad(client, adb: str, dev: str, tag: str = "x", rounds: int = 8,
         if has(ocr_rows(client), WELFARE_KEYS):
             wait_captcha_after_close(client, adb, dev, config_path, tag)
             return True
+    # 2026-12-05：关页阶梯「当日额度」用尽、本轮又没结算 → 直接结束本次广告运行。
+    # 现场：阶梯 12/12 用尽后每轮照旧烧受控重启（09:21–09:35 共 5 次），礼物/赠币
+    # 一条没涨，最后靠 30 分钟独立超时收场（exit=11）。这种情形继续兜底只是空转，
+    # 交给外层按 exit=23「额度耗尽、停止本轮、保留现场」处理，退出码语义不变。
+    if ladder.denied and ladder.budget_scope == "daily" and not settled:
+        log(f"  ⛔ 关页阶梯当日额度已用尽（{ladder.quota}）且本轮未结算 → "
+            "不再受控重启，直接结束本次广告运行")
+        log(f"  QUOTA_EXHAUSTED kind=close_ladder scope=daily attempted=false："
+            f"{QUOTA_DAILY_EXHAUSTED_MSG}")
+        raise LadderDailyQuotaExhausted(
+            f"关页阶梯当日额度已用尽（{ladder.quota}），本轮未结算")
     # 阶梯全失败 = 死页（2026-11-23 穿山甲直播间广告实测）：受控重启兜底
     if restart_hook is not None:
-        log("  关页阶梯全失败 → 受控重启兜底（deadpage 额度：每次运行 2 次 + 每日 6 次）")
+        log("  关页阶梯全失败 → 受控重启兜底（deadpage 额度：每次运行 2 次 + 每日 8 次）")
         if restart_hook("关页阶梯全失败仍退不出"):
             log("  ✅ 受控重启后已回到福利页")
             wait_captcha_after_close(client, adb, dev, config_path, tag)
@@ -2459,12 +2620,12 @@ def _main() -> int:
     t0 = time.time()
     # 额度按用途分账，令牌文件跨进程生效：
     #   residue  = 启动前清残留，整批（同一天、同一设备）1 次，维持原样；
-    #   deadpage = 运行中死页 / 需登录第三方账号：每次运行 2 次 + 每日 6 次（2026-11-25）。
+    #   deadpage = 运行中死页 / 需登录第三方账号：每次运行 2 次 + 每日 8 次（12-05 由 6 上调）。
     residue_budget = RestartBudget(directory=ledger_dir, batch=default_batch_key(dev),
                                    scope="residue")
     budget = RunDailyBudget("deadpage", directory=ledger_dir,
                             batch=default_batch_key(dev), run_id=run_id)
-    # 关页阶梯：独立额度（每次运行 3 次 + 每日 12 次），与上面两个用途完全分账。
+    # 关页阶梯：独立额度（每次运行 3 次 + 每日 18 次），与上面两个用途完全分账。
     ladder_budget = RunDailyBudget("close_ladder", directory=ledger_dir,
                                    batch=default_batch_key(dev), run_id=run_id)
     log(f"额度目录 {ledger_dir}；关页阶梯 {ladder_budget.describe()}；"
@@ -2536,21 +2697,23 @@ def _main() -> int:
             log("VERDICT: PASS 福利页礼物计数已满")
             return 0
 
-        # ---------- 1. 「立即观看」 ----------
+        # ---------- 1. 「立即观看 / 去完成」 ----------
         log("=== 步骤1：点「立即观看」 ===")
         rows = ocr_rows(client)
-        pt, label = find(rows, "立即观看")
+        pt, label = find_watch_button(rows)
         if pt is None:                      # 先滚回顶部（可能停在中段）
             for _ in range(3):
                 client.swipe(360, 500, 360, 1250, 300)
                 time.sleep(1.8)
             rows = ocr_rows(client)
-            pt, label = find(rows, "立即观看")
-        if pt is None:
+            pt, label = find_watch_button(rows)
+        for _ in range(2):
+            if pt is not None:
+                break
             client.swipe(360, 1150, 360, 500, 400)
             time.sleep(2.5)
             rows = ocr_rows(client)
-            pt, label = find(rows, "立即观看")
+            pt, label = find_watch_button(rows)
         if pt is None:
             log("❌ 找不到「立即观看」：" + texts(rows)[:200])
             return 3
@@ -2690,6 +2853,21 @@ def _main() -> int:
             j2 = texts(rows2)
             started = timing_started(rows2)
             log(f"  二次计时：{'✅ 已启动' if started else '❌ 未启动'}（{j2[:110]}）")
+            # 2026-12-01：真实广告位签名。读完落地帧立刻按同一套规则算一次，
+            # 后面「单页浏览型 / 滑屏型 / 计时已启动 / 计时未启动」全都共用它，
+            # 素材记账不再因为「走不到那两处调用」而恒为 none。整屏只有视频、
+            # 一个可用字形都没有的帧不硬造签名，免得把整类视频广告算成同一条。
+            act_frame = activity(adb, dev)
+            _tokens = _creative_tokens(rows2)
+            _frame_sig = creative_signature(rows2, act_frame)
+            if _frame_sig and _tokens:
+                creative_skip_sig = _frame_sig
+                creative_act = act_frame
+                creative_sample = texts(rows2)
+                log(f"  素材签名（落地帧）sig={creative_skip_sig}"
+                    f" activity={_act_class(act_frame)} tokens={len(_tokens)}")
+            else:
+                log("  落地帧没有可用文案（整屏视频）→ 本轮不造素材签名，避免误伤同类广告")
             # 2026-11-24b 实机教训（12:50 那轮）：「浏览广告9秒可获得奖励」这种写法
             # 命中 K_TIMING 的「秒可获得奖励」→ 被当成「二次计时已启动」→ 单页分支
             # 永远进不去。所以单页判定放在计时判定**之前**判，且独占标志
@@ -2783,6 +2961,17 @@ def _main() -> int:
                         shot(client, f"{args.tag}_2f_r{rnd}_no_timed_creative")
                         close_skipped_creative(client, adb, dev, args.tag)
                         break
+                # 2026-12-01：真实广告位的坏素材走的就是这条链（X 是素材假按钮、
+                # 阶梯三级全失败、只能靠受控重启拉回福利页）。当日名单已经认领它
+                # 就当场收敛：不再等 40 秒、不再换广告、也不再空转烧额度。
+                if is_creative_skipped(creative_skip_sig):
+                    creative_side_no_settle = True
+                    log(f"  ⏭ 该素材当日已记满 {CREATIVE_SKIP_MAX_STRIKES} 次无结算"
+                        f"（sig={creative_skip_sig}）→ 无二次计时直接收敛，"
+                        "不等 40s、不再换广告")
+                    shot(client, f"{args.tag}_2g_r{rnd}_skipped_no_timer")
+                    close_skipped_creative(client, adb, dev, args.tag)
+                    break
                 log("  计时未启动 → 先等视频自然播完（最多 40s），别打断计费")
                 got_self = False
                 for _ in range(8):
@@ -2816,11 +3005,11 @@ def _main() -> int:
                     if close_ad(client, adb, dev, args.tag,
                                 restart_hook=_restart_hook_factory(
                                     client, adb, dev, args, budget),
-                                ladder_budget=ladder_budget):
+                                ladder_budget=ladder_budget, settled=granted):
                         pt_w, lb_w = None, ""
                         for _ in range(4):
                             rows_w = ocr_rows(client)
-                            pt_w, lb_w = find(rows_w, "立即观看")
+                            pt_w, lb_w = find_watch_button(rows_w)
                             if pt_w is not None:
                                 break
                             time.sleep(2.0)
@@ -2896,7 +3085,7 @@ def _main() -> int:
             exiting = close_ad(client, adb, dev, args.tag,
                               restart_hook=_restart_hook_factory(
                                   client, adb, dev, args, budget),
-                              ladder_budget=ladder_budget)
+                              ladder_budget=ladder_budget, settled=granted)
             log(f"  退出结果：{'✅ 已回福利页' if exiting else '⚠️ 未回福利页'}")
         act = activity(adb, dev)
         log(f"  最终 Activity: {act[:110]}")
@@ -2931,9 +3120,14 @@ def _main() -> int:
         log("=== 复核：回福利页读数字 ===")
         # 人还在广告页时先点 X 关掉；直接连按返回键会一直打在广告容器上（实测 6 次全空）
         if in_ad(activity(adb, dev)) or not has(ocr_rows(client), WELFARE_KEYS):
-            close_ad(client, adb, dev, args.tag,
-                     restart_hook=_restart_hook_factory(client, adb, dev, args, budget),
-                     ladder_budget=ladder_budget)
+            try:
+                close_ad(client, adb, dev, args.tag,
+                         restart_hook=_restart_hook_factory(client, adb, dev, args, budget),
+                         ladder_budget=ladder_budget, settled=granted)
+            except LadderDailyQuotaExhausted as exc:
+                # 2026-12-05：收尾阶段阶梯日额度用尽 → 不再空转受控重启，但必须先把
+                # 账户数字读完再判（礼物真涨了就照常 PASS，不把已到账的礼物判丢）。
+                log(f"  收尾关页跳过受控重启：{exc}")
         welfare_rows = goto_welfare(client)
         if classify_frame(welfare_rows) is FrameKind.CAPTCHA:
             welfare_rows = step7_captcha(client, args.config)
@@ -2967,7 +3161,11 @@ def _main() -> int:
         restarts_in_run = restarts_during_run(args.tag, run_stamp)
         final_act = activity(adb, dev)
         page_back_on_welfare = bool(not in_ad(final_act)) and has(welfare_rows, WELFARE_KEYS)
-        close_chain_ok = bool((page_back_on_welfare or exiting) and restarts_in_run == 0)
+        # 2026-12-01：受控重启成功回福利页也算链路正常（见 creative_close_chain_ok）。
+        close_chain_ok = creative_close_chain_ok(
+            page_back_on_welfare=page_back_on_welfare,
+            exiting=exiting,
+            restarts_in_run=restarts_in_run)
         captcha_clear = bool(not has(rows, K_CAPTCHA))
         account_checked = bool(end_gift is not None)
         creative_book = finalize_creative_accounting(
@@ -3024,6 +3222,10 @@ def _main() -> int:
 def main() -> int:
     try:
         return _main()
+    except LadderDailyQuotaExhausted as exc:
+        # 2026-12-05：额度耗尽仍走专用码（EXIT_DEAD_PAGE），绝不改判 SUCCESS。
+        log(f"VERDICT: FAIL {exc}（当日关页阶梯额度已用尽，需等次日重置，本日不再重跑）")
+        return EXIT_DEAD_PAGE
     except AdCaptchaBlocked as exc:
         log(str(exc))
         return 21

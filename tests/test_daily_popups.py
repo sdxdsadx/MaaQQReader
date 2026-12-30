@@ -115,7 +115,8 @@ class FakeClient:
         ("shelf_promo_popup", ("X", PROMO_X)),
         # 另外两期不同文案的活动弹窗：规则里没有任何活动文案，同样命中。
         ("shelf_cash_popup_20260927", ("X", (358, 946))),
-        ("shelf_midautumn_popup_20260924", ("X", (358, 946))),
+        # 2026-09-24 真实帧：升级提示叠在「中秋找玉兔」海报上，必须先点「取消」（y≈1242）。
+        ("shelf_midautumn_popup_20260924", ("取消", (538, 1242))),
         # 关闭类文字优先：点「我知道了」，不点「看视频额外领」，也不点同帧的 X。
         ("reward_checkin_popup", ("我知道了", CHECKIN_OK)),
     ],
@@ -293,7 +294,7 @@ EXTERNAL_PIPELINE = {
     "ExternalBackUntilRewardOrShelf": {"action": "ClickKey", "key": 4, "next": [
         "ExternalBothComplete", "ExternalRewardPageReady", "ExternalOpenRewardFromShelf",
         "ExternalBackUntilRewardOrShelf"]},
-    "ExternalOpenRewardFromShelf": {"recognition": "OCR", "expected": "领\d+赠币|签到领赠币",
+    "ExternalOpenRewardFromShelf": {"recognition": "OCR", "expected": r"领\d+赠币|签到领赠币",
         "action": "Click", "next": [
         "ExternalBothComplete", "ExternalRewardPageReady", "ExternalScrollToDianping"]},
     "ExternalRewardPageReady": {"recognition": "OCR", "expected": "今日已获赠币", "next": [

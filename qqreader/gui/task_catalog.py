@@ -212,7 +212,7 @@ DEFAULT_TASK_CATALOG: Tuple[TaskSpec, ...] = (
         fields=(
             _count_field(2),
             _minutes_field(35),
-            _timeout_field(50),
+            _timeout_field(43),
             _book_title_field(
                 "宇智波",
                 "小说书名",
@@ -231,7 +231,7 @@ DEFAULT_TASK_CATALOG: Tuple[TaskSpec, ...] = (
         fields=(
             _count_field(1),
             _minutes_field(35),
-            _timeout_field(50),
+            _timeout_field(42),
             _book_title_field(
                 "全职法师",
                 "听书书名",
@@ -276,7 +276,7 @@ DEFAULT_TASK_CATALOG: Tuple[TaskSpec, ...] = (
                 step=1.0,
                 unit="分钟",
             ),
-            _timeout_field(35),
+            _timeout_field(36),
         ),
     ),
     TaskSpec(
@@ -287,7 +287,7 @@ DEFAULT_TASK_CATALOG: Tuple[TaskSpec, ...] = (
         entry="DailyAdFlow",
         default_enabled=True,
         description="奖励页视频广告：主页 → 奖励页 → 观看广告 → 返回奖励页 → 判断次数/验证码。",
-        fields=(_count_field(1, maximum=1), _timeout_field(45)),
+        fields=(_count_field(1, maximum=1), _timeout_field(30)),
     ),
     TaskSpec(
         key="DailyExternalAppFlow",
@@ -297,7 +297,7 @@ DEFAULT_TASK_CATALOG: Tuple[TaskSpec, ...] = (
         entry="DailyExternalAppFlow",
         default_enabled=True,
         description="仅打开大众点评（2026-11-08起不再打开百度地图），逐行核对任务完成状态。",
-        fields=(_count_field(1, maximum=1), _timeout_field(30)),
+        fields=(_count_field(1, maximum=1), _timeout_field(5)),
     ),
     TaskSpec(
         key="DailyLevelAdFlow",
@@ -307,7 +307,56 @@ DEFAULT_TASK_CATALOG: Tuple[TaskSpec, ...] = (
         entry="DailyLevelAdFlow",
         default_enabled=True,
         description="我的→等级：各完成一次赠币广告和+5积分广告。",
-        fields=(_count_field(1, maximum=1), _timeout_field(30)),
+        fields=(_count_field(1, maximum=1), _timeout_field(15)),
+    ),
+    TaskSpec(
+        key="SundayLotteryFlow",
+        name="周日固定转盘抽奖",
+        group="每周任务",
+        legacy_name="07 周日固定转盘抽奖（签满7天×2+听书满5天×1）",
+        entry="SundayLotteryFlow",
+        default_enabled=True,
+        description="仅在周日业务日运行：底部抽奖回馈区完成每周5天听书（×1）与本周签满7天（×2），严禁触碰本月签满10天与连续签到180天。",
+        fields=(
+            _count_field(1, maximum=1),
+            _timeout_field(5),
+            TaskSettingField(
+                key="force_any_day",
+                label="非周日也执行",
+                kind="bool",
+                default=False,
+                help="默认关闭（周一至周六自动跳过）；勾选后用于探测或手动核验。",
+            ),
+        ),
+    ),
+    TaskSpec(
+        key="WeeklyReadingFlow",
+        name="每周阅读600分钟",
+        group="每周任务",
+        legacy_name="08 每周阅读600分钟（智能补读+领100赠币）",
+        entry="WeeklyReadingFlow",
+        default_enabled=True,
+        description="读取福利页每周阅读600分钟剩余时长，按本周剩余天数智能分摊补读并复核进展或领取+100赠币。",
+        fields=(
+            _count_field(1, maximum=1),
+            TaskSettingField(
+                key="max_daily_minutes",
+                label="单日补读上限",
+                kind="float",
+                default=75.0,
+                minimum=1.0,
+                maximum=240.0,
+                step=5.0,
+                unit="分钟",
+                help="避免单日耗时过长撞到外层硬超时。",
+            ),
+            _timeout_field(90),
+            _book_title_field(
+                "宇智波",
+                "小说书名",
+                "书架上可见的书名关键词，多个用 / 分隔；默认与每日阅读一致。",
+            ),
+        ),
     ),
     TaskSpec(
         key="ClaimOneReward",
@@ -317,7 +366,7 @@ DEFAULT_TASK_CATALOG: Tuple[TaskSpec, ...] = (
         entry="ClaimOneReward",
         default_enabled=False,
         description="通常无需勾选；阅读任务已自动领取，仅用于失败后重试。",
-        fields=(_count_field(1, maximum=1), _timeout_field(10)),
+        fields=(_count_field(1, maximum=1), _timeout_field(4)),
     ),
     TaskSpec(
         key="ClaimAudiobookReward",
@@ -325,7 +374,7 @@ DEFAULT_TASK_CATALOG: Tuple[TaskSpec, ...] = (
         group="奖励领取",
         entry="ClaimAudiobookReward",
         description="关闭听书悬浮框，只领取已达标的听书奖励。",
-        fields=(_count_field(1, maximum=1), _timeout_field(10)),
+        fields=(_count_field(1, maximum=1), _timeout_field(4)),
     ),
 )
 
@@ -337,11 +386,30 @@ FORMAL_PRESET_KEYS = frozenset(
         "DailyAdFlow",
         "DailyLevelAdFlow",
         "DailyExternalAppFlow",
+        "SundayLotteryFlow",
+        "WeeklyReadingFlow",
     }
 )
 TRIAL_PRESET_KEYS = frozenset(
     {"DailyReadingFlow", "DailyAudiobookFlow", "DailyGameFlow"}
 )
+#: 1 分钟冒烟试跑的单任务超时（分钟），避免试跑失败时沿用正式任务 30–43 分钟超时空跑。
+TRIAL_TIMEOUT_MINUTES = 6
+
+
+def default_timeout_minutes(
+    task_key: str,
+    default: float = 30.0,
+    catalog: Sequence[TaskSpec] = DEFAULT_TASK_CATALOG,
+) -> float:
+    """按任务目录返回该任务的默认超时（分钟）。"""
+    for spec in catalog:
+        if spec.key == task_key:
+            try:
+                return float(spec.field("timeout_minutes").default)
+            except KeyError:
+                return float(default)
+    return float(default)
 
 
 def apply_daily_preset(
@@ -360,8 +428,10 @@ def apply_daily_preset(
                 task_settings.values[item.key] = item.default if formal else 1
             elif item.key in {"minutes", "duration_minutes"}:
                 task_settings.values[item.key] = item.default if formal else 1
-            elif item.key == "timeout_minutes" and formal:
-                task_settings.values[item.key] = item.default
+            elif item.key == "timeout_minutes":
+                task_settings.values[item.key] = (
+                    item.default if formal else TRIAL_TIMEOUT_MINUTES
+                )
 
 
 def apply_weekly_reading_preset(

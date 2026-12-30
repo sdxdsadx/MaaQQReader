@@ -29,7 +29,7 @@ def test_each_ad_round_has_its_own_initial_wait():
     before = context.now
     observe(context, "广告", "跳过")
     assert adapter.advance(context).actions == ("WAIT",)
-    assert context.now - before == 40
+    assert context.now - before == 35
 
 
 @pytest.mark.parametrize("button,key", [
@@ -66,8 +66,20 @@ def test_live_exit_attempt_does_not_restart_eight_swipe_cycle():
     observe(context, "广告", "直播中", "进入直播间")
     context.update_data(ad_scroll_swipes=8)
     assert adapter.advance(context).actions == ("TAP_POINT",)
-    assert adapter.advance(context).actions == ("WAIT",)
-    assert adapter.advance(context).actions == ("PRESS_BACK",)
+    step = adapter.advance(context)
+    assert step.actions == ("WAIT",)
+    for _ in range(12):
+        if step.actions != ("WAIT",):
+            break
+        step = adapter.advance(context)
+    # 退出保护 20s 后先换关闭坐标点，再走返回键兜底；不会重跑 8 次下滑周期。
+    assert step.actions == ("TAP_POINT",)
+    step = adapter.advance(context)
+    for _ in range(12):
+        if step.actions != ("WAIT",):
+            break
+        step = adapter.advance(context)
+    assert step.actions == ("PRESS_BACK",)
 
 
 def test_actual_live_ocr_without_ad_label_enters_scroll_branch():
